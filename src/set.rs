@@ -366,19 +366,23 @@ fn same_size(what: &str, set: &SetFile, f: &Frame) -> Result<()> {
 }
 
 /// The diff picture at tile size. Box averaging alone lets a 1-2 px change fade into the grey, and
-/// that change is the whole point of the picture, so every output pixel whose source cell holds a
-/// changed (pure red) pixel is painted solid red afterwards.
-fn shrink_picture(pic: &Frame, ow: u32, oh: u32) -> Result<Frame> {
+/// that change is the whole point of the picture, so every changed (pure red) pixel is also painted
+/// solid red at the tile rect `Cuts::crop_to_tile` gives it: the picture then agrees with the
+/// region boxes by construction (both round outward and clamp the same way).
+fn shrink_picture(pic: &Frame, cuts: &Cuts, (fw, fh): (u32, u32), i: usize) -> Result<Frame> {
+    let (ow, oh) = cuts.tile_size(i);
     let mut out = resize(pic, ow, oh, Filter::Box)?;
-    // Output pixel `o` covers source pixels [o*src/out, ceil((o+1)*src/out)).
-    let cell = |o: usize, src: u32, out: u32| (o * src as usize / out as usize, ((o + 1) * src as usize).div_ceil(out as usize));
-    for oy in 0..oh as usize {
-        let (y0, y1) = cell(oy, pic.h, oh);
-        for ox in 0..ow as usize {
-            let (x0, x1) = cell(ox, pic.w, ow);
-            let hit = (y0..y1.min(pic.h as usize)).any(|y| (x0..x1.min(pic.w as usize)).any(|x| pic.rgb[(y * pic.w as usize + x) * 3..][..3] == [255, 0, 0]));
-            if hit {
-                out.rgb[(oy * ow as usize + ox) * 3..][..3].copy_from_slice(&[255, 0, 0]);
+    // One tile span per source column and row: (start, end).
+    let xs: Vec<(usize, usize)> = (0..pic.w as usize).map(|x| cuts.crop_to_tile(fw, fh, i, (x, 0, 1, 1))).map(|r| (r.0, r.0 + r.2)).collect();
+    let ys: Vec<(usize, usize)> = (0..pic.h as usize).map(|y| cuts.crop_to_tile(fw, fh, i, (0, y, 1, 1))).map(|r| (r.1, r.1 + r.3)).collect();
+    for (y, &(y0, y1)) in ys.iter().enumerate() {
+        for (x, &(x0, x1)) in xs.iter().enumerate() {
+            if pic.rgb[(y * pic.w as usize + x) * 3..][..3] == [255, 0, 0] {
+                for oy in y0..y1 {
+                    for ox in x0..x1 {
+                        out.rgb[(oy * ow as usize + ox) * 3..][..3].copy_from_slice(&[255, 0, 0]);
+                    }
+                }
             }
         }
     }
@@ -420,8 +424,7 @@ fn compare_after(dir: &Path, set: &SetFile, before: &Frame, after: &Frame, o: &O
                     Region { x, y, w, h, pixels: r.pixels }
                 })
                 .collect();
-            let (ow, oh) = cuts.tile_size(i);
-            let picture = shrink_picture(&c.picture, ow, oh)?;
+            let picture = shrink_picture(&c.picture, &cuts, (tw, th), i)?;
             row.pictures.push(tile_file("diff", i, k));
             save(dir, &row.pictures[0], &picture)?;
             if o.sheet {
@@ -711,6 +714,36 @@ mod tests {
             let nums: Vec<u32> = line.rsplit_once('(').unwrap().1.trim_end_matches(')').split(',').map(|n| n.trim().parse().unwrap()).collect();
             let (bx, by, bw, bh) = (nums[0], nums[1], nums[2], nums[3]);
             assert!(red.iter().all(|&(x, y)| x >= bx && x < bx + bw && y >= by && y < by + bh), "{line} vs {red:?}");
+        }
+    }
+
+    /// Odd sizes and K > 1: every red pixel of a tile's picture lies inside that tile's region boxes.
+    #[test]
+    fn red_pixels_sit_inside_the_region_boxes_on_every_tile() {
+        let d = scratch("odd");
+        let before = page(301, 2999);
+        let (plan, set) = plan_and_set(&before, 1.0);
+        let k = set.tiles.len();
+        assert!(k >= 2, "{k} tiles");
+        write_before(&d, &set, &before, &plan.plan.tiles).unwrap();
+        let mut after = before.clone();
+        for (x, y) in [(3, 3), (150, 1000), (297, 1500), (100, 2990), (300, 2998)] {
+            paint(&mut after, (x, y, 1, 1), [255, 0, 0]);
+        }
+        let r = compare_after(&d, &set, &before, &after, &opts()).unwrap();
+        for (i, line) in r.text.lines().skip(1).take(k).enumerate() {
+            if line.ends_with("none") {
+                continue;
+            }
+            let boxes: Vec<Vec<u32>> = line.rsplit_once(": ").unwrap().1.split(' ').map(|b| b.trim_matches(|c| c == '(' || c == ')').split(',').map(|n| n.parse().unwrap()).collect()).collect();
+            let pic = decode_png(&std::fs::read(d.join(tile_file("diff", i, k))).unwrap()).unwrap();
+            for y in 0..pic.h {
+                for x in 0..pic.w {
+                    if pic.rgb[((y * pic.w + x) * 3) as usize..][..3] == [255, 0, 0] {
+                        assert!(boxes.iter().any(|b| x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3]), "tile {i}: red ({x},{y}) outside {boxes:?}");
+                    }
+                }
+            }
         }
     }
 
