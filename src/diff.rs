@@ -447,7 +447,7 @@ const GAP: u32 = 8;
 /// before | after | diff, side by side with a gap.
 fn sheet(before: &Frame, after: &Frame, diff: &Frame) -> Frame {
     let (w, h) = (before.w, before.h);
-    let mut rgb = vec![40u8; ((w * 3 + GAP * 2) * h * 3) as usize];
+    let mut rgb = vec![40u8; (w as usize * 3 + GAP as usize * 2) * h as usize * 3]; // usize: u32 would overflow near the pixel cap
     let row = (w * 3 + GAP * 2) as usize * 3;
     for (n, f) in [before, after, diff].into_iter().enumerate() {
         for y in 0..h as usize {
@@ -484,14 +484,23 @@ fn diff_pair(pair: &Pair, args: &DiffArgs, out: &Path) -> Result<Row> {
         changed,
         pictures: vec![],
     };
+    let (diff_name, sheet_name) = (format!("diff-{}.png", pair.name), format!("sheet-{}.png", pair.name));
+    // An earlier run's pictures for this tile must not outlive it: an agent listing the folder would read them as current.
+    for stale in [&diff_name, &sheet_name] {
+        if !(changed && (stale == &diff_name || args.sheet)) {
+            match std::fs::remove_file(out.join(stale)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("removing old {}", out.join(stale).display())),
+                _ => {}
+            }
+        }
+    }
     if changed {
         std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
-        row.pictures.push(format!("diff-{}.png", pair.name));
-        write_png(out, &row.pictures[0], &c.picture)?;
+        write_png(out, &diff_name, &c.picture)?;
+        row.pictures.push(diff_name);
         if args.sheet {
-            let name = format!("sheet-{}.png", pair.name);
-            write_png(out, &name, &sheet(&a, &b, &c.picture))?;
-            row.pictures.push(name);
+            write_png(out, &sheet_name, &sheet(&a, &b, &c.picture))?;
+            row.pictures.push(sheet_name);
         }
     }
     Ok(row)
@@ -534,7 +543,8 @@ pub fn run(args: &DiffArgs) -> Result<Report> {
         if after_dir.as_os_str().is_empty() { PathBuf::from(".") } else { after_dir }
     });
     let rows = pairs.iter().map(|p| diff_pair(p, args, &out)).collect::<Result<Vec<_>>>()?;
-    Ok(Report { text: render(&rows, folders, &out), changed: rows.iter().any(|r| r.changed) })
+    let shown = std::path::absolute(&out).unwrap_or(out); // absolute, so an agent in another cwd can still open the pictures
+    Ok(Report { text: render(&rows, folders, &shown), changed: rows.iter().any(|r| r.changed) })
 }
 
 /// Runs the command and returns its exit code: 0, or 1 with --check when something changed, or 2 on an error.
@@ -841,5 +851,56 @@ mod tests {
     fn mask_text_must_be_four_numbers() {
         assert_eq!(parse_mask("1,2,3,4"), Ok(Mask { x: 1, y: 2, w: 3, h: 4 }));
         assert!(parse_mask("1,2,3").is_err() && parse_mask("a,b,c,d").is_err());
+    }
+
+    /// What winshot itself writes (encode.rs: palette PNG when <= 256 colours, no tRNS, else RGB) must load.
+    #[test]
+    fn pngs_written_by_winshots_own_encoder_load_with_and_without_a_palette() {
+        let d = scratch("own");
+        let few = Frame { w: 3, h: 2, rgb: [[1, 2, 3], [4, 5, 6], [1, 2, 3], [9, 9, 9], [1, 2, 3], [4, 5, 6]].concat() };
+        let many = Frame { w: 17, h: 16, rgb: (0..17 * 16).flat_map(|i| [i as u8, (i / 256) as u8, 7]).collect() };
+        for (name, f, palette) in [("few.png", &few, true), ("many.png", &many, false)] {
+            let e = encode(f, Format::Png).unwrap();
+            assert_eq!(e.palette.is_some(), palette, "{name}: wrong encoder path");
+            let p = put(&d, name, &e.bytes);
+            assert_eq!(load(&p).unwrap().rgb, f.rgb, "{name}");
+        }
+        // an indexed PNG whose tRNS says "all opaque" is also fine
+        let opaque = png_of(1, 1, png::ColorType::Indexed, png::BitDepth::Eight, &[0], Some((&[1, 2, 3], &[255])));
+        assert_eq!(load(&put(&d, "opaque-trns.png", &opaque)).unwrap().rgb, vec![1, 2, 3]);
+    }
+
+    /// Same join rule as compare.ts: cells 1 apart diagonally and 2 apart join, 3 apart do not.
+    #[test]
+    fn diagonal_cells_one_and_two_apart_join_three_apart_do_not() {
+        let at = |cells: &[(usize, usize)]| {
+            let mut rgb = vec![255u8; 80 * 80 * 3];
+            for &(cx, cy) in cells {
+                rgb[((cy * 16) * 80 + cx * 16) * 3..][..3].copy_from_slice(&RED);
+            }
+            regions(&Frame { w: 80, h: 80, rgb })
+        };
+        assert_eq!(at(&[(0, 0), (1, 1)]).len(), 1);
+        assert_eq!(at(&[(0, 0), (2, 2)]).len(), 1);
+        assert_eq!(at(&[(0, 0), (3, 3)]).len(), 2);
+        assert_eq!(at(&[(0, 0), (3, 0)]).len(), 2);
+    }
+
+    /// A rerun must not leave an earlier run's pictures behind for a tile that is now identical (or has no sheet now).
+    #[test]
+    fn a_rerun_removes_the_old_pictures_of_tiles_that_no_longer_differ() {
+        let d = scratch("stale");
+        let (p, k) = (put(&d, "plain.png", PLAIN), put(&d, "block.png", BLOCK));
+        let mut a = args(&p, &k);
+        a.sheet = true;
+        run(&a).unwrap();
+        assert!(d.join("diff-plain-block.png").exists() && d.join("sheet-plain-block.png").exists());
+        a.sheet = false;
+        run(&a).unwrap();
+        assert!(d.join("diff-plain-block.png").exists() && !d.join("sheet-plain-block.png").exists(), "old sheet must go");
+        let same = put(&d, "plain2.png", PLAIN);
+        std::fs::write(d.join("diff-plain-plain2.png"), b"old").unwrap();
+        let r = run(&args(&p, &same)).unwrap();
+        assert!(r.text.ends_with("IDENTICAL\n") && !d.join("diff-plain-plain2.png").exists(), "old diff must go");
     }
 }
