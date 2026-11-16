@@ -118,7 +118,8 @@ winshot before --name N [target]      # capture a set: full-before.png, before-1
                                       # target, plain winshot shoots every display). No --from: after would re-read the same file.
                                       # N: 1-64 letters, digits, _ - and inner dots. Running before again replaces the old set.
 winshot after --name N                # same target and cuts again, diffed on the lossless crops (exit 2 if the window is gone or resized)
-      --out DIR             the set folder (default %LOCALAPPDATA%\winshot\diffs\N); --cursor, --delay MS
+      --out DIR             the set folder (default %LOCALAPPDATA%\winshot\diffs\N)
+                                      # --out, --cursor and --delay MS apply to both before and after
       --sheet --threshold --min-percent --mask --check   as for diff (--mask is in tile coordinates)
                                       # Tiles can overlap by a few rows (where no blank row allowed a clean cut), so one changed pixel may count in two tiles. Pass --cursor to `after` iff you passed it to `before`.
 winshot diff A B                      # what changed between two PNGs, or two folders of tiles

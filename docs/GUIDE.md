@@ -17,8 +17,11 @@ and `winshot <command> --help` for the exact option text.
   per monitor, window, process, exe or region; sizes the result so Claude can read the smallest
   text and splits long images into tiles; `--raw` writes one lossless PNG for people; a global
   hotkey screenshots the focused display to a file and the clipboard.
+- Compares: `before`/`after` and `diff` report which tiles changed between two captures or
+  two existing PNGs (pixel test and table, section "Proving a change" below).
 - Does not: capture Linux GUIs, phones or Playwright pages; alter colours; write an OCR
-  sidecar; collapse blank space (all ruled out by Phil); output JPEG; handle HDR (untested).
+  sidecar; collapse blank space (all ruled out by Phil); output JPEG; handle HDR (untested);
+  compare anything but opaque, same-size PNGs.
 - Why Windows-native: WSL cannot reach the Windows compositor (README "Why this exists").
 
 ## Data flow
@@ -43,6 +46,21 @@ winshot --from /tmp/page.png -o /tmp/winshot/page.png              # size a save
 winshot hotkey --status                   # prints running / not running
 winshot hotkey --log                      # log path and last 25 lines
 ```
+
+### Proving a change (before, after, diff)
+
+```bash
+winshot before --name save --window "Notepad"   # no target flag = primary display only
+# ...click, type...
+winshot after --name save --check               # exit 0 identical, 1 changed, 2 error
+winshot diff a.png b.png --sheet                # two existing PNGs, or two folders of -NofM tiles
+```
+
+Read the table `diff` and `after` print first; open `diff-N.png` only for tiles marked CHANGED.
+`--out`, `--cursor` and `--delay` apply to both `before` and `after` (pass `--cursor` to both or
+neither). Files live in `%LOCALAPPDATA%\winshot\diffs\<name>\` (`full-before.png`,
+`before-NofK.png`, `set.toml`, then after, `diff-` and `sheet-` pictures); `diff A B` writes its
+pictures in the folder of B, or `--out DIR`.
 
 Inspecting results: read EVERY printed path in order (tiles `-1of3`..., one file per monitor
 `-DISPLAY1`). `-v` prints the size Claude will see, exact tokens (`ceil(w/28) x ceil(h/28)`),
@@ -83,7 +101,7 @@ Update = run `install.sh` again. Uninstall (not scripted; verify each path first
 winshot hotkey --autostart off && winshot hotkey --stop
 rm ~/.local/bin/winshot                      # exact names, no globs
 rm -r ~/.claude/skills/winshot
-# then delete C:\Users\<you>\AppData\Local\winshot (exe, log, calibration)
+# then delete C:\Users\<you>\AppData\Local\winshot (exe, log, calibration, diffs\ before/after sets)
 # and C:\Users\<you>\AppData\Local\winshot-build (build output); screenshots in Pictures\winshot are yours
 ```
 
@@ -103,6 +121,14 @@ and writes only the paths above.
 | hotkey does nothing in a remote window | read `winshot hotkey --log`: is the hook installed, how many key events did it see? Elevated remote windows are not covered |
 | `UtilAcceptVsock ... accept4 failed 110` | WSL to Windows interop timeout when the machine is loaded; retry |
 | install.sh cannot overwrite the exe | the hotkey is running; install.sh stops it, or `winshot hotkey --stop` |
+| `the window "..." (0x...) is gone (see `winshot list windows`); run `winshot before` again to start a new set` | the target closed; start a new set |
+| `the after frame is WxH but the before frame was WxH: the window was resized or moved to another display. The saved cuts no longer fit; run `winshot before --name N` again` | size changed since `before`; rerun `before` |
+| `no set in DIR (run `winshot before --name ...` first)` | no set by that name; run `before` |
+| `--name 'N' must be 1-64 letters, digits, '_' or '-' (dots only inside)` / `... is a Windows device name; pick another` | pick another name (not CON, NUL...) |
+| `the image has transparent pixels; winshot diff only compares opaque screenshots` | use an opaque screenshot |
+| `tile N: sizes differ, A is WxH and B is WxH` | same size only; nothing is padded |
+| `give two files or two folders, not one of each` / `no PNG tiles in A or B` / `the folders don't pair up:` | fix the arguments; tiles pair by `-NofM` and each must exist on both sides |
+| `'x' is not x,y,w,h` | bad `--mask`; a negative start needs `--mask=-5,0,3,3` |
 
 ## Safety caveats
 
@@ -122,8 +148,10 @@ and writes only the paths above.
 Verified by measurement or live test (details in DESIGN and HANDOFF): physical-resolution capture
 on a mixed-DPI rig; token counts against the API's `count_tokens`; Claude's legibility thresholds
 for Consolas and Segoe UI; hotkey file and clipboard output with pixel comparison; the hotkey
-live in `mstsc` (several presses and a hold, reported by Phil); burst presses.
+live in `mstsc` (several presses and a hold, reported by Phil); burst presses; the diff engine
+against node pixelmatch 8.0.0 (parity tests); before/after live once, on a terminal window only.
 
 Assumed or untested: HDR; Windows App, Citrix and VMware viewers (matched by exe name only);
 full-screen remote windows; Claude Code's own image-paste key on the bitmap format; other fonts,
-colour text and non-Latin scripts; whether the Run-key launch flashes a console window.
+colour text and non-Latin scripts; whether the Run-key launch flashes a console window; the
+agent-cursor frame workflow (`diff` on its frames), untested end to end.
