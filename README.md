@@ -113,6 +113,10 @@ winshot hotkey                        # global hotkey (default ctrl+backtick): s
       --autostart on|off    start it at every logon (the other options are remembered)
       --status | --stop | --log (the log's path and last 25 lines)
 
+winshot before --name N [target]      # capture a set: full-before.png, before-1ofK.png, set.toml (target + tile cuts)
+winshot after --name N                # same target and cuts again, diffed on the lossless crops (exit 2 if the window is gone or resized)
+      --out DIR             the set folder (default %LOCALAPPDATA%\winshot\diffs\N); --cursor, --delay MS
+      --sheet --threshold --min-percent --mask --check   as for diff (--mask is in tile coordinates)
 winshot diff A B                      # what changed between two PNGs, or two folders of tiles
       --out DIR             where diff-<name>.png goes (default: the folder of B)
       --sheet               also write sheet-<name>.png: before | after | diff, 8 px gap
