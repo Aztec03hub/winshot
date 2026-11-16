@@ -398,7 +398,37 @@ pub struct Report {
 }
 
 fn load(p: &Path) -> Result<Frame> {
-    decode_png(&std::fs::read(p).with_context(|| p.display().to_string())?).with_context(|| format!("decoding {}", p.display()))
+    let bytes = std::fs::read(p).with_context(|| p.display().to_string())?;
+    refuse_transparency(&bytes).with_context(|| format!("decoding {}", p.display()))?;
+    decode_png(&bytes).with_context(|| format!("decoding {}", p.display()))
+}
+
+/// A `Frame` has no alpha, so a see-through pixel would silently be compared by its hidden colour.
+/// Fully opaque PNGs that merely carry an alpha channel (pngjs writes those) are fine.
+fn refuse_transparency(bytes: &[u8]) -> Result<()> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = d.read_info()?;
+    let (color, has_trns) = (r.info().color_type, r.info().trns.is_some());
+    if !has_trns && !matches!(color, png::ColorType::Rgba | png::ColorType::GrayscaleAlpha) {
+        return Ok(()); // the common case: a plain RGB screenshot, nothing more to read
+    }
+    let (iw, ih) = (r.info().width as u64, r.info().height as u64);
+    if iw * ih > crate::encode::MAX_PIXELS {
+        return Ok(()); // decode_png reports the size error
+    }
+    let mut buf = vec![0; r.output_buffer_size().unwrap_or(0)];
+    let info = r.next_frame(&mut buf)?;
+    let alpha_at = match info.color_type {
+        png::ColorType::Rgba => 3,
+        png::ColorType::GrayscaleAlpha => 1,
+        _ => return Ok(()),
+    };
+    let step = info.color_type.samples();
+    if buf[..info.buffer_size()].chunks_exact(step).any(|px| px[alpha_at] != 255) {
+        bail!("the image has transparent pixels; winshot diff only compares opaque screenshots");
+    }
+    Ok(())
 }
 
 /// Fill the rect with one solid colour (clipped to the tile; a rect outside it or with no size does nothing).
@@ -417,7 +447,7 @@ const GAP: u32 = 8;
 /// before | after | diff, side by side with a gap.
 pub(crate) fn sheet(before: &Frame, after: &Frame, diff: &Frame) -> Frame {
     let (w, h) = (before.w, before.h);
-    let mut rgb = vec![40u8; ((w * 3 + GAP * 2) * h * 3) as usize];
+    let mut rgb = vec![40u8; (w as usize * 3 + GAP as usize * 2) * h as usize * 3]; // usize: u32 would overflow near the pixel cap
     let row = (w * 3 + GAP * 2) as usize * 3;
     for (n, f) in [before, after, diff].into_iter().enumerate() {
         for y in 0..h as usize {
@@ -454,14 +484,23 @@ fn diff_pair(pair: &Pair, args: &DiffArgs, out: &Path) -> Result<Row> {
         changed,
         pictures: vec![],
     };
+    let (diff_name, sheet_name) = (format!("diff-{}.png", pair.name), format!("sheet-{}.png", pair.name));
+    // An earlier run's pictures for this tile must not outlive it: an agent listing the folder would read them as current.
+    for stale in [&diff_name, &sheet_name] {
+        if !(changed && (stale == &diff_name || args.sheet)) {
+            match std::fs::remove_file(out.join(stale)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("removing old {}", out.join(stale).display())),
+                _ => {}
+            }
+        }
+    }
     if changed {
         std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
-        row.pictures.push(format!("diff-{}.png", pair.name));
-        write_png(out, &row.pictures[0], &c.picture)?;
+        write_png(out, &diff_name, &c.picture)?;
+        row.pictures.push(diff_name);
         if args.sheet {
-            let name = format!("sheet-{}.png", pair.name);
-            write_png(out, &name, &sheet(&a, &b, &c.picture))?;
-            row.pictures.push(name);
+            write_png(out, &sheet_name, &sheet(&a, &b, &c.picture))?;
+            row.pictures.push(sheet_name);
         }
     }
     Ok(row)
@@ -504,7 +543,8 @@ pub fn run(args: &DiffArgs) -> Result<Report> {
         if after_dir.as_os_str().is_empty() { PathBuf::from(".") } else { after_dir }
     });
     let rows = pairs.iter().map(|p| diff_pair(p, args, &out)).collect::<Result<Vec<_>>>()?;
-    Ok(Report { text: render(&rows, folders, &out), changed: rows.iter().any(|r| r.changed) })
+    let shown = std::path::absolute(&out).unwrap_or(out); // absolute, so an agent in another cwd can still open the pictures
+    Ok(Report { text: render(&rows, folders, &shown), changed: rows.iter().any(|r| r.changed) })
 }
 
 /// Runs the command and returns its exit code: 0, or 1 with --check when something changed, or 2 on an error.
@@ -533,6 +573,9 @@ mod tests {
     const NOISE_A: &[u8] = include_bytes!("../tests/fixtures/diff/noise-a.png");
     const NOISE_B: &[u8] = include_bytes!("../tests/fixtures/diff/noise-b.png");
     const NOISE_EXPECTED: &[u8] = include_bytes!("../tests/fixtures/diff/noise-expected.png");
+    const RANDOM_A: &[u8] = include_bytes!("../tests/fixtures/diff/random-a.png");
+    const RANDOM_B: &[u8] = include_bytes!("../tests/fixtures/diff/random-b.png");
+    const RANDOM_EXPECTED: &[u8] = include_bytes!("../tests/fixtures/diff/random-expected.png");
 
     fn frame(png: &[u8]) -> Frame {
         decode_png(png).unwrap()
@@ -580,6 +623,21 @@ mod tests {
         assert_eq!(compare(&a, &b, 0.03).count, 407);
         assert_eq!(pixelmatch(&a, &b, 0.1, true).count, 425, "includeAA: anti-aliased pixels must be counted");
         assert_eq!(regions(&c.picture), vec![Region { x: 0, y: 0, w: 70, h: 50, pixels: 407 }]);
+    }
+
+    /// A seeded random 33x29 pair (scripts/make-random-diff-fixture.mjs): odd size, shifted edges and
+    /// scattered nudges. Node's pixelmatch 8.0.0 gave 144 at 0.1, 189 at 0, 12 at 0.5, 361 with includeAA;
+    /// compare.ts cluster saw red pixels in all 6 cells (38 35 10 / 24 24 13), so one box over the whole tile.
+    #[test]
+    fn matches_pixelmatch_on_a_random_odd_sized_pair() {
+        let (a, b) = (frame(RANDOM_A), frame(RANDOM_B));
+        let c = compare(&a, &b, 0.1);
+        assert_eq!(c.count, 144);
+        assert_eq!(c.picture.rgb, frame(RANDOM_EXPECTED).rgb, "diff picture differs from pixelmatch's");
+        assert_eq!(compare(&a, &b, 0.0).count, 189);
+        assert_eq!(compare(&a, &b, 0.5).count, 12);
+        assert_eq!(pixelmatch(&a, &b, 0.1, true).count, 361);
+        assert_eq!(regions(&c.picture), vec![Region { x: 0, y: 0, w: 33, h: 29, pixels: 144 }]);
     }
 
     /// 2. Changed pixels are exactly red; the rest are grey and lighter than the source.
@@ -727,6 +785,51 @@ mod tests {
         assert_eq!(green(&f), 5);
     }
 
+    /// Writes a PNG with the png crate in any colour type and depth.
+    fn png_of(w: u32, h: u32, color: png::ColorType, depth: png::BitDepth, data: &[u8], palette: Option<(&[u8], &[u8])>) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, w, h);
+        e.set_color(color);
+        e.set_depth(depth);
+        if let Some((pal, trns)) = palette {
+            e.set_palette(pal.to_vec());
+            if !trns.is_empty() {
+                e.set_trns(trns.to_vec());
+            }
+        }
+        e.write_header().unwrap().write_image_data(data).unwrap();
+        out
+    }
+
+    /// 1x1 images, 16-bit, palette and alpha PNGs: all decode to the same RGB, and see-through pixels are an error.
+    #[test]
+    fn unusual_png_kinds_diff_correctly_or_are_refused() {
+        use png::{BitDepth::*, ColorType::*};
+        let d = scratch("kinds");
+        let one = |name: &str, png: Vec<u8>| put(&d, name, &png);
+        let rgb = one("rgb.png", png_of(1, 1, Rgb, Eight, &[200, 100, 50], None));
+        let rgba = one("rgba.png", png_of(1, 1, Rgba, Eight, &[200, 100, 50, 255], None));
+        let deep = one("deep.png", png_of(1, 1, Rgb, Sixteen, &[200, 7, 100, 7, 50, 7], None));
+        let pal = one("pal.png", png_of(1, 1, Indexed, Eight, &[0], Some((&[200, 100, 50], &[]))));
+        let ga = one("ga.png", png_of(1, 1, GrayscaleAlpha, Eight, &[90, 255], None));
+        for other in [&rgba, &deep, &pal] {
+            let r = run(&args(&rgb, other)).unwrap();
+            assert!(!r.changed && r.text.ends_with("IDENTICAL\n"), "{}", r.text);
+        }
+        let gray = one("gray.png", png_of(1, 1, Grayscale, Eight, &[90], None));
+        assert!(!run(&args(&gray, &ga)).unwrap().changed);
+        assert!(run(&args(&rgb, &gray)).unwrap().changed, "1x1 images compare and cluster");
+
+        let clear = one("clear.png", png_of(1, 1, Rgba, Eight, &[200, 100, 50, 0], None));
+        let ga_clear = one("ga-clear.png", png_of(1, 1, GrayscaleAlpha, Eight, &[90, 10], None));
+        let pal_clear = one("pal-clear.png", png_of(1, 1, Indexed, Eight, &[0], Some((&[200, 100, 50], &[0]))));
+        for bad in [&clear, &ga_clear, &pal_clear] {
+            let e = run(&args(&rgb, bad)).unwrap_err();
+            assert!(format!("{e:#}").contains("transparent"), "{e:#}");
+            assert_eq!(main(args(&rgb, bad)), 2);
+        }
+    }
+
     #[test]
     fn empty_folders_are_an_error_not_an_identical_result() {
         let d = scratch("empty");
@@ -748,5 +851,67 @@ mod tests {
     fn mask_text_must_be_four_numbers() {
         assert_eq!(parse_mask("1,2,3,4"), Ok(Mask { x: 1, y: 2, w: 3, h: 4 }));
         assert!(parse_mask("1,2,3").is_err() && parse_mask("a,b,c,d").is_err());
+    }
+
+    /// What winshot itself writes (encode.rs: palette PNG when <= 256 colours, no tRNS, else RGB) must load.
+    #[test]
+    fn pngs_written_by_winshots_own_encoder_load_with_and_without_a_palette() {
+        let d = scratch("own");
+        let few = Frame { w: 3, h: 2, rgb: [[1, 2, 3], [4, 5, 6], [1, 2, 3], [9, 9, 9], [1, 2, 3], [4, 5, 6]].concat() };
+        let many = Frame { w: 17, h: 16, rgb: (0..17 * 16).flat_map(|i| [i as u8, (i / 256) as u8, 7]).collect() };
+        for (name, f, palette) in [("few.png", &few, true), ("many.png", &many, false)] {
+            let e = encode(f, Format::Png).unwrap();
+            assert_eq!(e.palette.is_some(), palette, "{name}: wrong encoder path");
+            let p = put(&d, name, &e.bytes);
+            assert_eq!(load(&p).unwrap().rgb, f.rgb, "{name}");
+        }
+        // an indexed PNG whose tRNS says "all opaque" is also fine
+        let opaque = png_of(1, 1, png::ColorType::Indexed, png::BitDepth::Eight, &[0], Some((&[1, 2, 3], &[255])));
+        assert_eq!(load(&put(&d, "opaque-trns.png", &opaque)).unwrap().rgb, vec![1, 2, 3]);
+    }
+
+    /// Same join rule as compare.ts: cells 1 apart diagonally and 2 apart join, 3 apart do not.
+    #[test]
+    fn diagonal_cells_one_and_two_apart_join_three_apart_do_not() {
+        let at = |cells: &[(usize, usize)]| {
+            let mut rgb = vec![255u8; 80 * 80 * 3];
+            for &(cx, cy) in cells {
+                rgb[((cy * 16) * 80 + cx * 16) * 3..][..3].copy_from_slice(&RED);
+            }
+            regions(&Frame { w: 80, h: 80, rgb })
+        };
+        assert_eq!(at(&[(0, 0), (1, 1)]).len(), 1);
+        assert_eq!(at(&[(0, 0), (2, 2)]).len(), 1);
+        assert_eq!(at(&[(0, 0), (3, 3)]).len(), 2);
+        assert_eq!(at(&[(0, 0), (3, 0)]).len(), 2);
+    }
+
+    /// A rerun must not leave an earlier run's pictures behind for a tile that is now identical (or has no sheet now).
+    #[test]
+    fn a_rerun_removes_the_old_pictures_of_tiles_that_no_longer_differ() {
+        let d = scratch("stale");
+        let (p, k) = (put(&d, "plain.png", PLAIN), put(&d, "block.png", BLOCK));
+        let mut a = args(&p, &k);
+        a.sheet = true;
+        run(&a).unwrap();
+        assert!(d.join("diff-plain-block.png").exists() && d.join("sheet-plain-block.png").exists());
+        a.sheet = false;
+        run(&a).unwrap();
+        assert!(d.join("diff-plain-block.png").exists() && !d.join("sheet-plain-block.png").exists(), "old sheet must go");
+        let same = put(&d, "plain2.png", PLAIN);
+        std::fs::write(d.join("diff-plain-plain2.png"), b"old").unwrap();
+        let r = run(&args(&p, &same)).unwrap();
+        assert!(r.text.ends_with("IDENTICAL\n") && !d.join("diff-plain-plain2.png").exists(), "old diff must go");
+    }
+
+    /// Cleanup only touches this pair's own two picture names: the inputs (which sit in the output folder) and other pictures stay.
+    #[test]
+    fn cleanup_leaves_inputs_and_other_pairs_pictures_alone() {
+        let d = scratch("keep");
+        let (p, same) = (put(&d, "plain.png", PLAIN), put(&d, "plain2.png", PLAIN));
+        let other = put(&d, "diff-other-pair.png", b"someone else's");
+        let sheet_other = put(&d, "sheet-plain-plain3.png", b"someone else's");
+        run(&args(&p, &same)).unwrap();
+        assert!(p.exists() && same.exists() && other.exists() && sheet_other.exists());
     }
 }
