@@ -17,7 +17,7 @@ use std::time::Duration;
 #[derive(Args)]
 #[group(id = "target", multiple = false)]
 pub struct SetTarget {
-    /// one monitor: index, name (DISPLAY1) or "primary" (the default)
+    /// one monitor: index, name (DISPLAY1) or "primary" (the default: a set is one target, not every display)
     #[arg(long)]
     display: Option<String>,
     /// window whose title contains STR (case-insensitive), or an hwnd like 0x4114c
@@ -32,9 +32,6 @@ pub struct SetTarget {
     /// x,y,w,h in physical virtual-desktop pixels
     #[arg(long, value_parser = crate::parse_region, allow_hyphen_values = true)]
     region: Option<Rect>,
-    /// use a saved PNG instead of capturing (`after` reads the same file again)
-    #[arg(long)]
-    from: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -97,7 +94,6 @@ pub enum Resolved {
     Display { name: String },
     Region { x: i32, y: i32, w: u32, h: u32 },
     Window { hwnd: String, title: String },
-    File { path: String },
 }
 
 impl Resolved {
@@ -106,7 +102,6 @@ impl Resolved {
             Resolved::Display { name } => format!("display {name}"),
             Resolved::Region { x, y, w, h } => format!("region {x},{y},{w},{h}"),
             Resolved::Window { hwnd, title } => format!("window {title:?} {hwnd}"),
-            Resolved::File { path } => format!("file {path}"),
         }
     }
 }
@@ -205,7 +200,11 @@ fn make_set(name: &str, target: Resolved, frame: &Frame, plan: &crate::ClaudePla
 // ---------------------------------------------------------------------------------------------
 
 fn set_dir(name: &str, out: &Option<PathBuf>) -> Result<PathBuf> {
-    ensure!(!name.is_empty() && name != "." && name != ".." && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)), "--name '{name}' must be letters, digits, '.', '_' or '-'");
+    ensure!(!name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !name.starts_with('.') && !name.ends_with('.'), "--name '{name}' must be 1-64 letters, digits, '_' or '-' (dots only inside)");
+    // Windows device names (also with an extension) can't be folders.
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    ensure!(!device, "--name '{name}' is a Windows device name; pick another");
     Ok(match out {
         Some(d) => d.clone(),
         None => std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into()).join("winshot").join("diffs").join(name),
@@ -263,13 +262,6 @@ fn load_set(dir: &Path) -> Result<SetFile> {
 /// Capture the target the arguments name; the second value is what `after` needs to find it again.
 fn capture_new(a: &BeforeArgs, ds: &[Display]) -> Result<(crate::Job, Resolved)> {
     let t = &a.target;
-    if let Some(p) = &t.from {
-        let frame = decode_png(&std::fs::read(p).with_context(|| p.display().to_string())?).with_context(|| format!("{} (PNG only)", p.display()))?;
-        let primary = ds.iter().find(|d| d.primary).map(|d| d.index).into_iter().collect();
-        let path = std::path::absolute(p)?.display().to_string();
-        let job = crate::Job { frame, displays: primary, rect: Rect { x: 0, y: 0, w: 0, h: 0 }, label: path.clone(), suffix: None };
-        return Ok((job, Resolved::File { path }));
-    }
     if a.delay > 0 {
         std::thread::sleep(Duration::from_millis(a.delay));
     }
@@ -292,6 +284,8 @@ fn capture_new(a: &BeforeArgs, ds: &[Display]) -> Result<(crate::Job, Resolved)>
 /// Everything `before` writes, from a frame already in memory.
 fn write_before(dir: &Path, set: &SetFile, frame: &Frame, tiles: &[Frame]) -> Result<String> {
     clear_old(dir, false)?;
+    // The old set.toml goes first, so a failure half way can't leave it next to a new full-before.png.
+    let _ = std::fs::remove_file(dir.join("set.toml"));
     save(dir, "full-before.png", frame)?;
     let k = tiles.len();
     let mut text = format!("set {}   {}   {}x{}   ({k} {}, tiles fixed by this capture)\n", set.name, set.target.describe(), frame.w, frame.h, if k == 1 { "tile" } else { "tiles" });
@@ -330,9 +324,6 @@ fn window_gone(hwnd: &str, title: &str) -> anyhow::Error {
 
 /// Capture the same target again. A window is found by its hwnd, never by title.
 fn recapture(target: &Resolved, cursor: bool, delay: u64) -> Result<Frame> {
-    if let Resolved::File { path } = target {
-        return decode_png(&std::fs::read(path).with_context(|| path.clone())?).with_context(|| format!("{path} (PNG only)"));
-    }
     let ds = capture::displays()?;
     // Look the window up before opening the capture device: a missing window fails fast.
     let window = match target {
@@ -374,6 +365,26 @@ fn same_size(what: &str, set: &SetFile, f: &Frame) -> Result<()> {
     Ok(())
 }
 
+/// The diff picture at tile size. Box averaging alone lets a 1-2 px change fade into the grey, and
+/// that change is the whole point of the picture, so every output pixel whose source cell holds a
+/// changed (pure red) pixel is painted solid red afterwards.
+fn shrink_picture(pic: &Frame, ow: u32, oh: u32) -> Result<Frame> {
+    let mut out = resize(pic, ow, oh, Filter::Box)?;
+    // Output pixel `o` covers source pixels [o*src/out, ceil((o+1)*src/out)).
+    let cell = |o: usize, src: u32, out: u32| (o * src as usize / out as usize, ((o + 1) * src as usize).div_ceil(out as usize));
+    for oy in 0..oh as usize {
+        let (y0, y1) = cell(oy, pic.h, oh);
+        for ox in 0..ow as usize {
+            let (x0, x1) = cell(ox, pic.w, ow);
+            let hit = (y0..y1.min(pic.h as usize)).any(|y| (x0..x1.min(pic.w as usize)).any(|x| pic.rgb[(y * pic.w as usize + x) * 3..][..3] == [255, 0, 0]));
+            if hit {
+                out.rgb[(oy * ow as usize + ox) * 3..][..3].copy_from_slice(&[255, 0, 0]);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The slow half of `after`, with both frames in memory: cut, write, compare the lossless crops.
 fn compare_after(dir: &Path, set: &SetFile, before: &Frame, after: &Frame, o: &Opts) -> Result<diff::Report> {
     same_size("before", set, before)?;
@@ -410,8 +421,7 @@ fn compare_after(dir: &Path, set: &SetFile, before: &Frame, after: &Frame, o: &O
                 })
                 .collect();
             let (ow, oh) = cuts.tile_size(i);
-            // Box keeps a changed block solid red when it is shrunk; Lanczos would ring around it.
-            let picture = resize(&c.picture, ow, oh, Filter::Box)?;
+            let picture = shrink_picture(&c.picture, ow, oh)?;
             row.pictures.push(tile_file("diff", i, k));
             save(dir, &row.pictures[0], &picture)?;
             if o.sheet {
@@ -525,7 +535,6 @@ mod tests {
             Resolved::Window { hwnd: "0x4114c".into(), title: "Da\"Vinci\" Resolve".into() },
             Resolved::Display { name: "DISPLAY1".into() },
             Resolved::Region { x: -400, y: 2000, w: 1200, h: 500 },
-            Resolved::File { path: r"C:\shots\a b.png".into() },
         ] {
             set.target = target;
             let text = toml::to_string(&set).unwrap();
@@ -583,6 +592,26 @@ mod tests {
         assert_eq!(after_main(args(&d)), 2);
 
         assert!(set_dir("../x", &None).is_err() && set_dir("", &None).is_err() && set_dir("ok-1.a_b", &None).is_ok());
+        for bad in ["a b", "a/b", "a\\b", ".hidden", "x.", "CON", "nul.txt", "com1", "LPT9", &"n".repeat(65)] {
+            assert!(set_dir(bad, &None).is_err(), "{bad} should be refused");
+        }
+        assert!(set_dir("console", &None).is_ok() && set_dir("com10", &None).is_ok());
+
+        // A hand-damaged set.toml (a missing field, nonsense) is a plain error, never a panic.
+        let text = toml::to_string(&set).unwrap();
+        for broken in [text.replace("frame_w", "frame_x"), "tile = 3".to_string(), String::new()] {
+            std::fs::write(d.join("set.toml"), broken).unwrap();
+            let e = load_set(&d).unwrap_err();
+            assert!(format!("{e:#}").contains("set.toml"), "{e:#}");
+            assert_eq!(after_main(args(&d)), 2);
+        }
+
+        // Re-running `before` removes the old set's pictures and set.toml, however many tiles it had.
+        std::fs::write(d.join("diff-1of3.png"), b"x").unwrap();
+        std::fs::write(d.join("after-2of3.png"), b"x").unwrap();
+        std::fs::write(d.join("notes.png"), b"keep").unwrap();
+        write_before(&d, &set, &frame, &plan.plan.tiles).unwrap();
+        assert!(!d.join("diff-1of3.png").exists() && !d.join("after-2of3.png").exists() && d.join("notes.png").exists());
     }
 
     /// 4. One changed block: exact changed %, the region in tile coordinates, and a red picture.
@@ -659,6 +688,30 @@ mod tests {
         assert_eq!((pic.w, pic.h), (ow, oh), "the diff picture is tile-sized");
         let sheet = decode_png(&std::fs::read(d.join(format!("sheet-{k}of{k}.png"))).unwrap()).unwrap();
         assert_eq!((sheet.w, sheet.h), (ow * 3 + 16, oh));
+    }
+
+    /// The key purpose: a 6x6 change on a 4K frame must still be solid red in a shrunk tile, inside the region box.
+    #[test]
+    fn a_tiny_change_on_a_4k_frame_stays_red_in_the_tile() {
+        let d = scratch("tiny");
+        let before = Frame { w: 3840, h: 2160, rgb: vec![255; 3840 * 2160 * 3] };
+        let (plan, set) = plan_and_set(&before, 0.3);
+        let (ow, oh) = (set.tiles[0].out_w, set.tiles[0].out_h);
+        assert!(ow < 3840 / 2, "the tile is shrunk well past 2x: {ow}x{oh}");
+        write_before(&d, &set, &before, &plan.plan.tiles).unwrap();
+        for block in [6u32, 1] {
+            let mut after = before.clone();
+            paint(&mut after, (1801, 1001, block, block), [0, 0, 0]);
+            let r = compare_after(&d, &set, &before, &after, &opts()).unwrap();
+            let pic = decode_png(&std::fs::read(d.join(tile_file("diff", 0, set.tiles.len()))).unwrap()).unwrap();
+            let red: Vec<(u32, u32)> = (0..pic.h).flat_map(|y| (0..pic.w).map(move |x| (x, y))).filter(|&(x, y)| pic.rgb[((y * pic.w + x) * 3) as usize..][..3] == [255, 0, 0]).collect();
+            assert!(!red.is_empty(), "{block}px change faded out of the picture");
+            // The region box in the report covers every red pixel.
+            let line = r.text.lines().nth(1).unwrap();
+            let nums: Vec<u32> = line.rsplit_once('(').unwrap().1.trim_end_matches(')').split(',').map(|n| n.trim().parse().unwrap()).collect();
+            let (bx, by, bw, bh) = (nums[0], nums[1], nums[2], nums[3]);
+            assert!(red.iter().all(|&(x, y)| x >= bx && x < bx + bw && y >= by && y < by + bh), "{line} vs {red:?}");
+        }
     }
 
     #[test]

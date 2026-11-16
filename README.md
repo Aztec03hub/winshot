@@ -114,6 +114,9 @@ winshot hotkey                        # global hotkey (default ctrl+backtick): s
       --status | --stop | --log (the log's path and last 25 lines)
 
 winshot before --name N [target]      # capture a set: full-before.png, before-1ofK.png, set.toml (target + tile cuts)
+                                      # target = --window/--pid/--exe/--display/--region; none means the PRIMARY display only (a set is one
+                                      # target, plain winshot shoots every display). No --from: after would re-read the same file.
+                                      # N: 1-64 letters, digits, _ - and inner dots. Running before again replaces the old set.
 winshot after --name N                # same target and cuts again, diffed on the lossless crops (exit 2 if the window is gone or resized)
       --out DIR             the set folder (default %LOCALAPPDATA%\winshot\diffs\N); --cursor, --delay MS
       --sheet --threshold --min-percent --mask --check   as for diff (--mask is in tile coordinates)
