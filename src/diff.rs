@@ -398,7 +398,37 @@ pub struct Report {
 }
 
 fn load(p: &Path) -> Result<Frame> {
-    decode_png(&std::fs::read(p).with_context(|| p.display().to_string())?).with_context(|| format!("decoding {}", p.display()))
+    let bytes = std::fs::read(p).with_context(|| p.display().to_string())?;
+    refuse_transparency(&bytes).with_context(|| format!("decoding {}", p.display()))?;
+    decode_png(&bytes).with_context(|| format!("decoding {}", p.display()))
+}
+
+/// A `Frame` has no alpha, so a see-through pixel would silently be compared by its hidden colour.
+/// Fully opaque PNGs that merely carry an alpha channel (pngjs writes those) are fine.
+fn refuse_transparency(bytes: &[u8]) -> Result<()> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = d.read_info()?;
+    let (color, has_trns) = (r.info().color_type, r.info().trns.is_some());
+    if !has_trns && !matches!(color, png::ColorType::Rgba | png::ColorType::GrayscaleAlpha) {
+        return Ok(()); // the common case: a plain RGB screenshot, nothing more to read
+    }
+    let (iw, ih) = (r.info().width as u64, r.info().height as u64);
+    if iw * ih > crate::encode::MAX_PIXELS {
+        return Ok(()); // decode_png reports the size error
+    }
+    let mut buf = vec![0; r.output_buffer_size().unwrap_or(0)];
+    let info = r.next_frame(&mut buf)?;
+    let alpha_at = match info.color_type {
+        png::ColorType::Rgba => 3,
+        png::ColorType::GrayscaleAlpha => 1,
+        _ => return Ok(()),
+    };
+    let step = info.color_type.samples();
+    if buf[..info.buffer_size()].chunks_exact(step).any(|px| px[alpha_at] != 255) {
+        bail!("the image has transparent pixels; winshot diff only compares opaque screenshots");
+    }
+    Ok(())
 }
 
 /// Fill the rect with one solid colour (clipped to the tile; a rect outside it or with no size does nothing).
@@ -533,6 +563,9 @@ mod tests {
     const NOISE_A: &[u8] = include_bytes!("../tests/fixtures/diff/noise-a.png");
     const NOISE_B: &[u8] = include_bytes!("../tests/fixtures/diff/noise-b.png");
     const NOISE_EXPECTED: &[u8] = include_bytes!("../tests/fixtures/diff/noise-expected.png");
+    const RANDOM_A: &[u8] = include_bytes!("../tests/fixtures/diff/random-a.png");
+    const RANDOM_B: &[u8] = include_bytes!("../tests/fixtures/diff/random-b.png");
+    const RANDOM_EXPECTED: &[u8] = include_bytes!("../tests/fixtures/diff/random-expected.png");
 
     fn frame(png: &[u8]) -> Frame {
         decode_png(png).unwrap()
@@ -580,6 +613,21 @@ mod tests {
         assert_eq!(compare(&a, &b, 0.03).count, 407);
         assert_eq!(pixelmatch(&a, &b, 0.1, true).count, 425, "includeAA: anti-aliased pixels must be counted");
         assert_eq!(regions(&c.picture), vec![Region { x: 0, y: 0, w: 70, h: 50, pixels: 407 }]);
+    }
+
+    /// A seeded random 33x29 pair (scripts/make-random-diff-fixture.mjs): odd size, shifted edges and
+    /// scattered nudges. Node's pixelmatch 8.0.0 gave 144 at 0.1, 189 at 0, 12 at 0.5, 361 with includeAA;
+    /// compare.ts cluster saw red pixels in all 6 cells (38 35 10 / 24 24 13), so one box over the whole tile.
+    #[test]
+    fn matches_pixelmatch_on_a_random_odd_sized_pair() {
+        let (a, b) = (frame(RANDOM_A), frame(RANDOM_B));
+        let c = compare(&a, &b, 0.1);
+        assert_eq!(c.count, 144);
+        assert_eq!(c.picture.rgb, frame(RANDOM_EXPECTED).rgb, "diff picture differs from pixelmatch's");
+        assert_eq!(compare(&a, &b, 0.0).count, 189);
+        assert_eq!(compare(&a, &b, 0.5).count, 12);
+        assert_eq!(pixelmatch(&a, &b, 0.1, true).count, 361);
+        assert_eq!(regions(&c.picture), vec![Region { x: 0, y: 0, w: 33, h: 29, pixels: 144 }]);
     }
 
     /// 2. Changed pixels are exactly red; the rest are grey and lighter than the source.
@@ -725,6 +773,51 @@ mod tests {
         assert_eq!(green(&f), 4);
         blank(&mut f, &Mask { x: 3, y: 2, w: 100, h: 100 }); // hangs off the bottom right: the last pixel
         assert_eq!(green(&f), 5);
+    }
+
+    /// Writes a PNG with the png crate in any colour type and depth.
+    fn png_of(w: u32, h: u32, color: png::ColorType, depth: png::BitDepth, data: &[u8], palette: Option<(&[u8], &[u8])>) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, w, h);
+        e.set_color(color);
+        e.set_depth(depth);
+        if let Some((pal, trns)) = palette {
+            e.set_palette(pal.to_vec());
+            if !trns.is_empty() {
+                e.set_trns(trns.to_vec());
+            }
+        }
+        e.write_header().unwrap().write_image_data(data).unwrap();
+        out
+    }
+
+    /// 1x1 images, 16-bit, palette and alpha PNGs: all decode to the same RGB, and see-through pixels are an error.
+    #[test]
+    fn unusual_png_kinds_diff_correctly_or_are_refused() {
+        use png::{BitDepth::*, ColorType::*};
+        let d = scratch("kinds");
+        let one = |name: &str, png: Vec<u8>| put(&d, name, &png);
+        let rgb = one("rgb.png", png_of(1, 1, Rgb, Eight, &[200, 100, 50], None));
+        let rgba = one("rgba.png", png_of(1, 1, Rgba, Eight, &[200, 100, 50, 255], None));
+        let deep = one("deep.png", png_of(1, 1, Rgb, Sixteen, &[200, 7, 100, 7, 50, 7], None));
+        let pal = one("pal.png", png_of(1, 1, Indexed, Eight, &[0], Some((&[200, 100, 50], &[]))));
+        let ga = one("ga.png", png_of(1, 1, GrayscaleAlpha, Eight, &[90, 255], None));
+        for other in [&rgba, &deep, &pal] {
+            let r = run(&args(&rgb, other)).unwrap();
+            assert!(!r.changed && r.text.ends_with("IDENTICAL\n"), "{}", r.text);
+        }
+        let gray = one("gray.png", png_of(1, 1, Grayscale, Eight, &[90], None));
+        assert!(!run(&args(&gray, &ga)).unwrap().changed);
+        assert!(run(&args(&rgb, &gray)).unwrap().changed, "1x1 images compare and cluster");
+
+        let clear = one("clear.png", png_of(1, 1, Rgba, Eight, &[200, 100, 50, 0], None));
+        let ga_clear = one("ga-clear.png", png_of(1, 1, GrayscaleAlpha, Eight, &[90, 10], None));
+        let pal_clear = one("pal-clear.png", png_of(1, 1, Indexed, Eight, &[0], Some((&[200, 100, 50], &[0]))));
+        for bad in [&clear, &ga_clear, &pal_clear] {
+            let e = run(&args(&rgb, bad)).unwrap_err();
+            assert!(format!("{e:#}").contains("transparent"), "{e:#}");
+            assert_eq!(main(args(&rgb, bad)), 2);
+        }
     }
 
     #[test]
