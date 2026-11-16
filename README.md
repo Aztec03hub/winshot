@@ -112,7 +112,35 @@ winshot hotkey                        # global hotkey (default ctrl+backtick): s
       --no-rdp-hook         do not read the key by a keyboard hook while a remote-desktop window has focus
       --autostart on|off    start it at every logon (the other options are remembered)
       --status | --stop | --log (the log's path and last 25 lines)
+
+winshot before --name N [target]      # capture a set: full-before.png, before-1ofK.png, set.toml (target + tile cuts)
+                                      # target = --window/--pid/--exe/--display/--region; none means the PRIMARY display only (a set is one
+                                      # target, plain winshot shoots every display). No --from: after would re-read the same file.
+                                      # N: 1-64 letters, digits, _ - and inner dots. Running before again replaces the old set.
+winshot after --name N                # same target and cuts again, diffed on the lossless crops (exit 2 if the window is gone or resized)
+      --out DIR             the set folder (default %LOCALAPPDATA%\winshot\diffs\N); --cursor, --delay MS
+      --sheet --threshold --min-percent --mask --check   as for diff (--mask is in tile coordinates)
+                                      # Tiles can overlap by a few rows (where no blank row allowed a clean cut), so one changed pixel may count in two tiles. Pass --cursor to `after` iff you passed it to `before`.
+winshot diff A B                      # what changed between two PNGs, or two folders of tiles
+      --out DIR             where diff-<name>.png goes (default: the folder of B)
+      --sheet               also write sheet-<name>.png: before | after | diff, 8 px gap
+      --threshold F         per-pixel colour tolerance, default 0.1 (pixelmatch, as griffy uses)
+      --min-percent P       a tile with fewer changed pixels than P% counts as unchanged
+      --mask x,y,w,h        blank this rect on both sides first (repeatable; tile coordinates)
+      --check               exit 1 when anything changed (0 identical, 2 error)
 ```
+
+`diff` prints one row per tile (`changed` is the share of pixels that differ, `regions` the
+16 px-cell boxes around them), then `CHANGED ... Read: <pictures>` or `IDENTICAL`, so an agent
+can often stop at the table. Changed pixels are exactly red on a faded grey copy of the before
+image. Two folders pair by their `-NofM` name suffix (`before-2of3.png` with `after-2of3.png`; a
+lone PNG in each folder is `1of1`). Images of different sizes are refused with both sizes
+printed, never padded. Without `--check` the exit code is 0 unless something went wrong (2). A rerun deletes that
+tile's old `diff-`/`sheet-` picture when it is now identical (or has no sheet), and folder
+mode ignores PNGs named `diff-*` or `sheet-*`. A mask with a negative start needs the `=` form:
+`--mask=-5,0,3,3`. The `diffs in` line is the absolute path of the output folder.
+The pixel test is a port of pixelmatch 8.0.0 and the boxes a port of griffy's `compare.ts`, so
+the numbers match theirs; `scripts/make-diff-fixtures.mjs` regenerates the test fixtures.
 
 Minimized windows are restored without taking focus, captured, and re-minimized. When
 several windows match, the topmost one with real content is taken: apps like CapCut

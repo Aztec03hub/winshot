@@ -1,8 +1,10 @@
 mod calibrate;
 mod capture;
+mod diff;
 mod encode;
 mod fx;
 mod hotkey;
+mod set;
 mod tile;
 
 use anyhow::{bail, Context, Result};
@@ -48,6 +50,12 @@ enum Cmd {
         #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u32).range(10..=10000))]
         duration: u32,
     },
+    /// Compare two screenshots (or two folders of tiles) and list what changed
+    Diff(diff::DiffArgs),
+    /// Capture the "before" half of a named set (full frame, tiles, and the cuts to repeat)
+    Before(set::BeforeArgs),
+    /// Capture the same target again with the saved cuts, and diff it against the before set
+    After(set::AfterArgs),
     /// Global hotkey: screenshot the focused display, save it, and put it on the clipboard
     Hotkey(hotkey::HotkeyArgs),
     /// Find a display's smallest text-safe downscale by OCR agreement, and cache it for --scale auto
@@ -221,11 +229,19 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    // diff only reads PNG files: no DPI awareness or WinRT needed, and its errors exit 2, not 1
+    let cli = match cli.cmd {
+        Some(Cmd::Diff(a)) => std::process::exit(diff::main(a)),
+        _ => cli,
+    };
     capture::assert_dpi_aware()?;
     unsafe { windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED)? };
     match cli.cmd {
         Some(Cmd::List { what: ListWhat::Displays }) => list_displays(),
         Some(Cmd::List { what: ListWhat::Windows { filter } }) => list_windows(filter),
+        Some(Cmd::Diff(_)) => unreachable!("handled above"),
+        Some(Cmd::Before(a)) => std::process::exit(set::before_main(a)),
+        Some(Cmd::After(a)) => std::process::exit(set::after_main(a)),
         Some(Cmd::Hotkey(a)) => hotkey::run(a),
         Some(Cmd::Calibrate { display, from }) => run_calibrate(display, from),
         Some(Cmd::Fx { display, no_flash, no_sound, wav, duration }) => run_fx(display, no_flash, no_sound, wav, duration),
@@ -417,7 +433,7 @@ fn shoot(o: Shot) -> Result<()> {
             let (frame, displays) = capture_area(&mut cap, &ds, r)?;
             jobs.push(Job { frame, displays, rect: r, label: "region".into(), suffix: None });
         } else if t.window.is_some() || t.pid.is_some() || t.exe.is_some() {
-            jobs.push(capture_window(&mut cap, &ds, t, o.verbose)?);
+            jobs.push(capture_window(&mut cap, &ds, t, o.verbose)?.0);
         } else {
             let v = Rect::union(ds.iter().map(|d| d.rect));
             let (frame, displays) = capture_area(&mut cap, &ds, v)?;
@@ -571,6 +587,17 @@ fn emit(o: &Shot, format: Format, f: &Frame, path: &Path, label: &str) -> Result
 /// Claude's vision limits without losing text: measure the smallest text on this
 /// image, then fit the long edge, tiling instead of shrinking past legibility.
 fn for_claude(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<String, f64>, job: &Job) -> Result<Vec<Frame>> {
+    Ok(claude_plan(o, ds, calib, job)?.plan.tiles)
+}
+
+/// What `for_claude` decided, kept so a set can repeat it: the trim rect, the text-safe scale, the plan.
+struct ClaudePlan {
+    trim: (u32, u32, u32, u32),
+    text_scale: f64,
+    plan: tile::Plan,
+}
+
+fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<String, f64>, job: &Job) -> Result<ClaudePlan> {
     let t = Instant::now();
     // Uniform margins carry no content but cost a token per 28 px patch: crop them first.
     let (trimmed, (tx, ty, tw, th)) = tile::trim(&job.frame);
@@ -628,7 +655,7 @@ fn for_claude(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Strin
     if n > 8 {
         eprintln!("winshot: note: {n} images, ~{tokens} tokens for Claude to read; consider capturing less");
     }
-    Ok(plan.tiles)
+    Ok(ClaudePlan { trim: (tx, ty, tw, th), text_scale: text, plan })
 }
 
 /// --scale auto per display: calibrated, else 1/DPI; for several displays the least
@@ -642,7 +669,8 @@ fn auto_scale(ds: &[Display], involved: &[usize], calib: &std::collections::BTre
     }
 }
 
-fn capture_window(cap: &mut Capturer, ds: &[Display], t: &Target, verbose: bool) -> Result<Job> {
+/// The matched window's job, and its hwnd (a set remembers the hwnd, not the title).
+fn capture_window(cap: &mut Capturer, ds: &[Display], t: &Target, verbose: bool) -> Result<(Job, usize)> {
     let all = capture::windows()?;
     let want = |w: &&capture::Window| {
         if let Some(s) = &t.window {
@@ -681,9 +709,9 @@ fn capture_window(cap: &mut Capturer, ds: &[Display], t: &Target, verbose: bool)
             if hits.len() > 1 {
                 eprintln!("winshot: {} windows match; captured {:?} ({}, {:#x}){}", hits.len(), w.title, w.exe, w.hwnd.0 as usize, if i > 0 { format!(", skipping {i} blank one(s) above it") } else { String::new() });
             }
-            return Ok(job);
+            return Ok((job, w.hwnd.0 as usize));
         }
-        first_black.get_or_insert(job);
+        first_black.get_or_insert((job, w.hwnd.0 as usize));
     }
     match (first_black, first_err) {
         (Some(job), _) => Ok(job),

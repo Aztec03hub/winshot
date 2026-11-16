@@ -5,6 +5,7 @@
 *.png
 *.webp
 !docs/**/*.png
+!tests/fixtures/**/*.png
 
 # editor / agent tooling state
 /.serena/
