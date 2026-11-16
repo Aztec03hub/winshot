@@ -903,4 +903,15 @@ mod tests {
         let r = run(&args(&p, &same)).unwrap();
         assert!(r.text.ends_with("IDENTICAL\n") && !d.join("diff-plain-plain2.png").exists(), "old diff must go");
     }
+
+    /// Cleanup only touches this pair's own two picture names: the inputs (which sit in the output folder) and other pictures stay.
+    #[test]
+    fn cleanup_leaves_inputs_and_other_pairs_pictures_alone() {
+        let d = scratch("keep");
+        let (p, same) = (put(&d, "plain.png", PLAIN), put(&d, "plain2.png", PLAIN));
+        let other = put(&d, "diff-other-pair.png", b"someone else's");
+        let sheet_other = put(&d, "sheet-plain-plain3.png", b"someone else's");
+        run(&args(&p, &same)).unwrap();
+        assert!(p.exists() && same.exists() && other.exists() && sheet_other.exists());
+    }
 }

@@ -127,7 +127,10 @@ winshot diff A B                      # what changed between two PNGs, or two fo
 can often stop at the table. Changed pixels are exactly red on a faded grey copy of the before
 image. Two folders pair by their `-NofM` name suffix (`before-2of3.png` with `after-2of3.png`; a
 lone PNG in each folder is `1of1`). Images of different sizes are refused with both sizes
-printed, never padded. Without `--check` the exit code is 0 unless something went wrong (2).
+printed, never padded. Without `--check` the exit code is 0 unless something went wrong (2). A rerun deletes that
+tile's old `diff-`/`sheet-` picture when it is now identical (or has no sheet), and folder
+mode ignores PNGs named `diff-*` or `sheet-*`. A mask with a negative start needs the `=` form:
+`--mask=-5,0,3,3`. The `diffs in` line is the absolute path of the output folder.
 The pixel test is a port of pixelmatch 8.0.0 and the boxes a port of griffy's `compare.ts`, so
 the numbers match theirs; `scripts/make-diff-fixtures.mjs` regenerates the test fixtures.
 
