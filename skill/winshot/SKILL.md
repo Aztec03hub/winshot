@@ -98,11 +98,12 @@ winshot after --name save --check               # same target, same cuts, then t
 
 Read the table first. `changed` is the share of pixels that differ, `regions` the boxes
 (x,y,w,h in the tile, 16 px cells) around them. It ends `IDENTICAL` (stop there: nothing
-changed) or `CHANGED ... Read: <pictures>`: then open only those `diff-N.png` files (changed
+changed) or `CHANGED ... Read: <pictures>`: then open only the pictures named after `Read:` (`diff-N.png` for `after`, `diff-<A>-<B>.png` for `diff A B`; view them with the Read tool, or `winshot --from <png>` if one is very tall) (changed
 pixels red on a faded grey copy of the before image). Add `--sheet` for before | after | diff.
 
 - `winshot diff A B` compares two existing PNGs or two folders of `-NofM` tiles, e.g. agent-cursor
-  frames `C:\Users\plafayette\AppData\Local\agent-cursor\frames\frame-N.png` (the shim maps WSL paths).
+  frames `C:\Users\<user>\AppData\Local\agent-cursor\frames\frame-N.png` (the shim maps WSL paths).
+  Pictures go beside B unless you pass `--out DIR`; the `diffs in` line says where.
 - `--mask x,y,w,h` (repeatable, tile coordinates) blanks a clock or spinner; a negative start
   needs `--mask=-5,0,3,3`. `--min-percent P` ignores tiles below P% changed.
 - `--check`: exit 0 identical, 1 changed, 2 error. Without it the exit is 0 unless something failed.

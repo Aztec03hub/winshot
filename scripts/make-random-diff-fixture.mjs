@@ -1,7 +1,7 @@
 // Seeded random 33x29 pair for the pixelmatch parity test (odd size: no cell or edge lines up).
 // Writes tests/fixtures/diff/random-{a,b,expected}.png and prints node's pixelmatch 8.0.0 counts and the
 // compare.ts cluster boxes. Run from the repo root:
-//   NODE_PATH=/home/plafayette/claude_projects/griffy/web/node_modules node scripts/make-random-diff-fixture.mjs
+//   NODE_PATH=<a griffy checkout>/web/node_modules node scripts/make-random-diff-fixture.mjs
 import { createRequire } from 'module';
 import fs from 'fs';
 const require = createRequire(process.env.NODE_PATH + '/x.js');

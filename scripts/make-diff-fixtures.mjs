@@ -1,6 +1,6 @@
 // Regenerates tests/fixtures/diff/* and prints the oracle counts (pixelmatch 8.0.0, as griffy and groundwork-ui use).
 // Run from the repo root with a node_modules folder that has pixelmatch and pngjs:
-//   NODE_PATH=/home/plafayette/claude_projects/griffy/web/node_modules node scripts/make-diff-fixtures.mjs
+//   NODE_PATH=<a griffy checkout>/web/node_modules node scripts/make-diff-fixtures.mjs
 import { createRequire } from 'module';
 import fs from 'fs';
 const require = createRequire(process.env.NODE_PATH + '/x.js');
