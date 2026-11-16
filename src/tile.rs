@@ -100,6 +100,116 @@ pub struct Plan {
     pub short_edge_limited: bool,
     /// The edge limit actually applied: min(--long-edge, the tier's padded edge).
     pub edge: u32,
+    /// How the tiles were cut, so the same cuts can be applied to another frame of the same size.
+    pub cuts: Cuts,
+}
+
+/// Where a plan cut its tiles: the whole frame resized to `scaled`, turned on its side when `wide`,
+/// then one `(start, end)` row span per tile. Saved in a set, so `winshot after` cuts the same way.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cuts {
+    pub scaled: (u32, u32),
+    pub wide: bool,
+    pub spans: Vec<(u32, u32)>,
+}
+
+/// Rect as (x, y, w, h).
+type R = (usize, usize, usize, usize);
+
+impl Cuts {
+    /// Cheap sanity check for cuts read from a file: nothing downstream may panic on them.
+    pub fn check(&self) -> Result<()> {
+        let (sw, sh) = self.scaled;
+        let long = if self.wide { sw } else { sh };
+        anyhow::ensure!(sw > 0 && sh > 0 && !self.spans.is_empty(), "the saved cuts are empty");
+        anyhow::ensure!(self.spans.iter().all(|&(a, b)| a < b && b <= long), "a saved cut lies outside the {sw}x{sh} frame");
+        Ok(())
+    }
+
+    /// Size of tile `i`.
+    pub fn tile_size(&self, i: usize) -> (u32, u32) {
+        let (a, b) = self.spans[i];
+        if self.wide {
+            (b - a, self.scaled.1)
+        } else {
+            (self.scaled.0, b - a)
+        }
+    }
+
+    /// Tile `i` in the trimmed frame `fw` x `fh`: (x, y, w, h), rounded outward to whole pixels.
+    pub fn source_rect(&self, fw: u32, fh: u32, i: usize) -> (u32, u32, u32, u32) {
+        let (a, b) = self.spans[i];
+        let (sw, sh) = self.scaled;
+        let span = |a: u32, b: u32, f: u32, s: u32| {
+            let (lo, hi) = ((a as u64 * f as u64 / s as u64) as u32, ((b as u64 * f as u64).div_ceil(s as u64) as u32).min(f));
+            (lo, hi - lo)
+        };
+        if self.wide {
+            let (x, w) = span(a, b, fw, sw);
+            (x, 0, w, fh)
+        } else {
+            let (y, h) = span(a, b, fh, sh);
+            (0, y, fw, h)
+        }
+    }
+
+    /// Per axis: how a trimmed-frame coordinate becomes a tile coordinate, `tile = src * k - cut`.
+    fn axes(&self, fw: u32, fh: u32, i: usize) -> ((f64, f64), (f64, f64)) {
+        let a = self.spans[i].0 as f64;
+        let (kx, ky) = (self.scaled.0 as f64 / fw as f64, self.scaled.1 as f64 / fh as f64);
+        if self.wide {
+            ((kx, a), (ky, 0.0))
+        } else {
+            ((kx, 0.0), (ky, a))
+        }
+    }
+
+    /// A rect in the lossless crop of tile `i` (the crop starts at `source_rect`) as a rect in the
+    /// tile itself, rounded outward and clamped to the tile. Never empty.
+    pub fn crop_to_tile(&self, fw: u32, fh: u32, i: usize, (x, y, w, h): R) -> R {
+        let (sx, sy, _, _) = self.source_rect(fw, fh, i);
+        let ((kx, cx), (ky, cy)) = self.axes(fw, fh, i);
+        let (tw, th) = self.tile_size(i);
+        let axis = |origin: u32, k: f64, cut: f64, lo: usize, len: usize, max: u32| {
+            let at = |v: usize| (origin as usize + v) as f64 * k - cut;
+            let v0 = (at(lo).floor().max(0.0) as usize).min(max as usize - 1);
+            let v1 = (at(lo + len).ceil().min(max as f64) as usize).max(v0 + 1);
+            (v0, v1 - v0)
+        };
+        let ((tx, tw), (ty, th)) = (axis(sx, kx, cx, x, w, tw), axis(sy, ky, cy, y, h, th));
+        (tx, ty, tw, th)
+    }
+
+    /// The inverse, for a mask drawn on the tile: the crop rect that covers it, rounded outward.
+    pub fn tile_to_crop(&self, fw: u32, fh: u32, i: usize, (x, y, w, h): (i64, i64, i64, i64)) -> (i64, i64, i64, i64) {
+        let (sx, sy, _, _) = self.source_rect(fw, fh, i);
+        let ((kx, cx), (ky, cy)) = self.axes(fw, fh, i);
+        let axis = |origin: u32, k: f64, cut: f64, lo: i64, len: i64| {
+            let back = |t: i64| (t as f64 + cut) / k - origin as f64;
+            let v0 = back(lo).floor() as i64;
+            (v0, back(lo.saturating_add(len)).ceil() as i64 - v0)
+        };
+        let ((cx, cw), (cy, ch)) = (axis(sx, kx, cx, x, w), axis(sy, ky, cy, y, h));
+        (cx, cy, cw, ch)
+    }
+}
+
+/// Cut `f` (the trimmed frame) exactly as `plan` did: resize, turn on its side if wide, slice the spans.
+pub fn apply_cuts(f: &Frame, c: &Cuts, filter: Filter) -> Result<Vec<Frame>> {
+    c.check()?;
+    let img = resize(f, c.scaled.0, c.scaled.1, filter)?;
+    let img = if c.wide { transpose(&img) } else { img };
+    Ok(c.spans
+        .iter()
+        .map(|&(a, b)| {
+            let t = img.crop(0, a, img.w, b - a);
+            if c.wide {
+                transpose(&t)
+            } else {
+                t
+            }
+        })
+        .collect())
 }
 
 pub fn scaled(f: &Frame, s: f64, filter: Filter) -> Result<Frame> {
@@ -123,10 +233,12 @@ pub fn plan(f: &Frame, text_scale: f64, long_edge: u32, tier: Tier, lean: bool, 
         if lean && text_scale < fit {
             let s = patch_aligned(f.w, f.h, text_scale).min(fit);
             let one = resize(f, ((f.w as f64 * s).round() as u32).max(1), ((f.h as f64 * s).round() as u32).max(1), filter)?;
-            return Ok(Plan { scale: s, tiles: vec![one], seams: vec![], short_edge_limited: false, edge });
+            let cuts = Cuts { scaled: (one.w, one.h), wide: false, spans: vec![(0, one.h)] };
+            return Ok(Plan { scale: s, tiles: vec![one], seams: vec![], short_edge_limited: false, edge, cuts });
         }
         let one = if (fw, fh) == (f.w, f.h) { f.clone() } else { resize(f, fw, fh, filter)? };
-        return Ok(Plan { scale: fit, tiles: vec![one], seams: vec![], short_edge_limited: false, edge });
+        let cuts = Cuts { scaled: (one.w, one.h), wide: false, spans: vec![(0, one.h)] };
+        return Ok(Plan { scale: fit, tiles: vec![one], seams: vec![], short_edge_limited: false, edge, cuts });
     }
     // Too long to fit at a readable scale: keep the text scale and split the long axis.
     // ponytail: splits one axis only; an image too big on BOTH axes shrinks its short
@@ -147,6 +259,7 @@ pub fn plan(f: &Frame, text_scale: f64, long_edge: u32, tier: Tier, lean: bool, 
         resize(f, s_short, s_long, filter)?
     };
     let wide = img.w > img.h;
+    let scaled = (img.w, img.h);
     let img = if wide { transpose(&img) } else { img };
     // Longest tile that stays inside both the edge and the visual-token cap.
     let lmax = edge.min(cap / img.w.div_ceil(PATCH) * PATCH);
@@ -162,7 +275,7 @@ pub fn plan(f: &Frame, text_scale: f64, long_edge: u32, tier: Tier, lean: bool, 
             }
         })
         .collect();
-    Ok(Plan { scale: s, tiles, seams, short_edge_limited: s < text_scale * 0.999, edge })
+    Ok(Plan { scale: s, tiles, seams, short_edge_limited: s < text_scale * 0.999, edge, cuts: Cuts { scaled, wide, spans: spans.clone() } })
 }
 
 /// Crop uniform margins: rows and columns at the edges that match the corner

@@ -26,6 +26,8 @@ for a in "$@"; do
       -o/*) a="-o$(wslpath -w "${a#-o}")" ;;
       -[a-zA-Z]*o) take=1 ;; # clustered short flags ending in -o, e.g. -vo PATH
       --stdout | -h | --help | -V | --version) raw=1 ;;
+      # `diff A B`: the two positionals are paths too
+      /*) [[ "${1:-}" == diff ]] && a=$(wslpath -w "$a") ;;
     esac
   fi
   args+=("$a")
@@ -40,6 +42,9 @@ done
   # path back to WSL.
   if [[ "$line" =~ ^(wav:\ )?(([A-Za-z]:\\|\\\\).*)\ \(([^()]*)\)$ ]]; then
     line="${BASH_REMATCH[1]}$(wslpath -u "${BASH_REMATCH[2]}") (${BASH_REMATCH[4]})"
+  # `before` / `after` / `diff` folder lines: "saved in <dir>" and "diffs in <dir>".
+  elif [[ "$line" =~ ^((saved|diffs)\ in\ )(([A-Za-z]:\\|\\\\).*)$ ]]; then
+    line="${BASH_REMATCH[1]}$(wslpath -u "${BASH_REMATCH[3]}")/"
   fi
   printf '%s\n' "$line"
 done

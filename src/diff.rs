@@ -49,11 +49,11 @@ pub struct Mask {
 }
 
 /// NaN would make every comparison false and report a changed tile as IDENTICAL.
-fn finite_number(s: &str) -> Result<f64, String> {
+pub(crate) fn finite_number(s: &str) -> Result<f64, String> {
     s.parse::<f64>().ok().filter(|n| n.is_finite()).ok_or_else(|| format!("'{s}' is not a number"))
 }
 
-fn parse_mask(s: &str) -> Result<Mask, String> {
+pub(crate) fn parse_mask(s: &str) -> Result<Mask, String> {
     let n: Vec<i64> = s.split(',').map(|p| p.trim().parse().map_err(|_| format!("'{s}' is not x,y,w,h"))).collect::<Result<_, _>>()?;
     match n[..] {
         [x, y, w, h] => Ok(Mask { x, y, w, h }),
@@ -303,7 +303,7 @@ struct Pair {
 }
 
 /// "before-2of3" -> Some("2of3")
-fn tile_key(stem: &str) -> Option<(u32, u32)> {
+pub(crate) fn tile_key(stem: &str) -> Option<(u32, u32)> {
     let (n, m) = stem.rsplit_once('-')?.1.split_once("of")?;
     Some((n.parse().ok()?, m.parse().ok()?))
 }
@@ -381,14 +381,14 @@ fn pair_inputs(a: &Path, b: &Path) -> Result<Vec<Pair>> {
 // Running a diff
 // ---------------------------------------------------------------------------------------------
 
-struct Row {
-    tile: String,
-    before: String,
-    after: String,
-    percent: f64,
-    regions: Vec<Region>,
-    changed: bool,
-    pictures: Vec<String>, // file names written for this tile
+pub(crate) struct Row {
+    pub tile: String,
+    pub before: String,
+    pub after: String,
+    pub percent: f64,
+    pub regions: Vec<Region>,
+    pub changed: bool,
+    pub pictures: Vec<String>, // file names written for this tile
 }
 
 #[derive(Debug)]
@@ -402,7 +402,7 @@ fn load(p: &Path) -> Result<Frame> {
 }
 
 /// Fill the rect with one solid colour (clipped to the tile; a rect outside it or with no size does nothing).
-fn blank(f: &mut Frame, m: &Mask) {
+pub(crate) fn blank(f: &mut Frame, m: &Mask) {
     let clip = |start: i64, len: i64, size: u32| start.clamp(0, size as i64) as usize..start.saturating_add(len).clamp(0, size as i64) as usize;
     for y in clip(m.y, m.h, f.h) {
         for x in clip(m.x, m.w, f.w) {
@@ -415,7 +415,7 @@ fn blank(f: &mut Frame, m: &Mask) {
 const GAP: u32 = 8;
 
 /// before | after | diff, side by side with a gap.
-fn sheet(before: &Frame, after: &Frame, diff: &Frame) -> Frame {
+pub(crate) fn sheet(before: &Frame, after: &Frame, diff: &Frame) -> Frame {
     let (w, h) = (before.w, before.h);
     let mut rgb = vec![40u8; ((w * 3 + GAP * 2) * h * 3) as usize];
     let row = (w * 3 + GAP * 2) as usize * 3;
@@ -428,7 +428,7 @@ fn sheet(before: &Frame, after: &Frame, diff: &Frame) -> Frame {
     Frame { w: w * 3 + GAP * 2, h, rgb }
 }
 
-fn write_png(dir: &Path, name: &str, f: &Frame) -> Result<()> {
+pub(crate) fn write_png(dir: &Path, name: &str, f: &Frame) -> Result<()> {
     let path = dir.join(name);
     std::fs::write(&path, encode(f, Format::Png)?.bytes).with_context(|| format!("writing {}", path.display()))
 }
@@ -475,7 +475,7 @@ fn regions_text(r: &[Region]) -> String {
     format!("{}: {}", r.len(), boxes.join(" "))
 }
 
-fn render(rows: &[Row], folders: bool, out: &Path) -> String {
+pub(crate) fn render(rows: &[Row], folders: bool, out: &Path) -> String {
     let cells: Vec<[String; 5]> = std::iter::once(["tile", "before", "after", "changed", if folders { "regions (x,y,w,h in the tile)" } else { "regions (x,y,w,h)" }].map(String::from))
         .chain(rows.iter().map(|r| [r.tile.clone(), r.before.clone(), r.after.clone(), format!("{:.2}%", r.percent), regions_text(&r.regions)]))
         .collect();
