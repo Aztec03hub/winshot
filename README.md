@@ -112,7 +112,24 @@ winshot hotkey                        # global hotkey (default ctrl+backtick): s
       --no-rdp-hook         do not read the key by a keyboard hook while a remote-desktop window has focus
       --autostart on|off    start it at every logon (the other options are remembered)
       --status | --stop | --log (the log's path and last 25 lines)
+
+winshot diff A B                      # what changed between two PNGs, or two folders of tiles
+      --out DIR             where diff-<name>.png goes (default: the folder of B)
+      --sheet               also write sheet-<name>.png: before | after | diff, 8 px gap
+      --threshold F         per-pixel colour tolerance, default 0.1 (pixelmatch, as griffy uses)
+      --min-percent P       a tile with fewer changed pixels than P% counts as unchanged
+      --mask x,y,w,h        blank this rect on both sides first (repeatable; tile coordinates)
+      --check               exit 1 when anything changed (0 identical, 2 error)
 ```
+
+`diff` prints one row per tile (`changed` is the share of pixels that differ, `regions` the
+16 px-cell boxes around them), then `CHANGED ... Read: <pictures>` or `IDENTICAL`, so an agent
+can often stop at the table. Changed pixels are exactly red on a faded grey copy of the before
+image. Two folders pair by their `-NofM` name suffix (`before-2of3.png` with `after-2of3.png`; a
+lone PNG in each folder is `1of1`). Images of different sizes are refused with both sizes
+printed, never padded. Without `--check` the exit code is 0 unless something went wrong (2).
+The pixel test is a port of pixelmatch 8.0.0 and the boxes a port of griffy's `compare.ts`, so
+the numbers match theirs; `scripts/make-diff-fixtures.mjs` regenerates the test fixtures.
 
 Minimized windows are restored without taking focus, captured, and re-minimized. When
 several windows match, the topmost one with real content is taken: apps like CapCut

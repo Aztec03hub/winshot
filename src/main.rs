@@ -1,5 +1,6 @@
 mod calibrate;
 mod capture;
+mod diff;
 mod encode;
 mod fx;
 mod hotkey;
@@ -48,6 +49,8 @@ enum Cmd {
         #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u32).range(10..=10000))]
         duration: u32,
     },
+    /// Compare two screenshots (or two folders of tiles) and list what changed
+    Diff(diff::DiffArgs),
     /// Global hotkey: screenshot the focused display, save it, and put it on the clipboard
     Hotkey(hotkey::HotkeyArgs),
     /// Find a display's smallest text-safe downscale by OCR agreement, and cache it for --scale auto
@@ -221,11 +224,17 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    // diff only reads PNG files: no DPI awareness or WinRT needed, and its errors exit 2, not 1
+    let cli = match cli.cmd {
+        Some(Cmd::Diff(a)) => std::process::exit(diff::main(a)),
+        _ => cli,
+    };
     capture::assert_dpi_aware()?;
     unsafe { windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED)? };
     match cli.cmd {
         Some(Cmd::List { what: ListWhat::Displays }) => list_displays(),
         Some(Cmd::List { what: ListWhat::Windows { filter } }) => list_windows(filter),
+        Some(Cmd::Diff(_)) => unreachable!("handled above"),
         Some(Cmd::Hotkey(a)) => hotkey::run(a),
         Some(Cmd::Calibrate { display, from }) => run_calibrate(display, from),
         Some(Cmd::Fx { display, no_flash, no_sound, wav, duration }) => run_fx(display, no_flash, no_sound, wav, duration),
