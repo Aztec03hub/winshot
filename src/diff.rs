@@ -26,10 +26,10 @@ pub struct DiffArgs {
     #[arg(long)]
     pub sheet: bool,
     /// per-pixel colour tolerance, the same value groundwork-ui and griffy use
-    #[arg(long, default_value_t = 0.1)]
+    #[arg(long, default_value_t = 0.1, value_parser = finite_number)]
     pub threshold: f64,
     /// treat a tile as unchanged when fewer than this percent of its pixels differ
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = finite_number)]
     pub min_percent: f64,
     /// x,y,w,h in the tile, blanked on both sides before comparing (repeatable)
     #[arg(long = "mask", value_parser = parse_mask)]
@@ -41,14 +41,20 @@ pub struct DiffArgs {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mask {
-    pub x: u32,
-    pub y: u32,
-    pub w: u32,
-    pub h: u32,
+    // signed, so a rect can hang off the top or left edge: it is clipped to the tile, as in compare.ts
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
+/// NaN would make every comparison false and report a changed tile as IDENTICAL.
+fn finite_number(s: &str) -> Result<f64, String> {
+    s.parse::<f64>().ok().filter(|n| n.is_finite()).ok_or_else(|| format!("'{s}' is not a number"))
 }
 
 fn parse_mask(s: &str) -> Result<Mask, String> {
-    let n: Vec<u32> = s.split(',').map(|p| p.trim().parse().map_err(|_| format!("'{s}' is not x,y,w,h"))).collect::<Result<_, _>>()?;
+    let n: Vec<i64> = s.split(',').map(|p| p.trim().parse().map_err(|_| format!("'{s}' is not x,y,w,h"))).collect::<Result<_, _>>()?;
     match n[..] {
         [x, y, w, h] => Ok(Mask { x, y, w, h }),
         _ => Err(format!("'{s}' is not x,y,w,h")),
@@ -337,6 +343,9 @@ fn tiles_in(dir: &Path) -> Result<BTreeMap<(u32, u32), PathBuf>> {
 
 fn pair_folders(a: &Path, b: &Path) -> Result<Vec<Pair>> {
     let (ta, tb) = (tiles_in(a)?, tiles_in(b)?);
+    if ta.is_empty() && tb.is_empty() {
+        bail!("no PNG tiles in {} or {}", a.display(), b.display());
+    }
     let mut problems = Vec::new();
     for (key, p) in &ta {
         if !tb.contains_key(key) {
@@ -392,11 +401,12 @@ fn load(p: &Path) -> Result<Frame> {
     decode_png(&std::fs::read(p).with_context(|| p.display().to_string())?).with_context(|| format!("decoding {}", p.display()))
 }
 
-/// Fill the rect with one solid colour (clamped to the tile).
+/// Fill the rect with one solid colour (clipped to the tile; a rect outside it or with no size does nothing).
 fn blank(f: &mut Frame, m: &Mask) {
-    for y in m.y.min(f.h)..(m.y.saturating_add(m.h)).min(f.h) {
-        for x in m.x.min(f.w)..(m.x.saturating_add(m.w)).min(f.w) {
-            let i = (y * f.w + x) as usize * 3;
+    let clip = |start: i64, len: i64, size: u32| start.clamp(0, size as i64) as usize..start.saturating_add(len).clamp(0, size as i64) as usize;
+    for y in clip(m.y, m.h, f.h) {
+        for x in clip(m.x, m.w, f.w) {
+            let i = (y * f.w as usize + x) * 3;
             f.rgb[i..i + 3].copy_from_slice(&[0, 255, 0]);
         }
     }
@@ -520,6 +530,9 @@ mod tests {
     const EXPECTED: &[u8] = include_bytes!("../tests/fixtures/diff/expected-diff.png");
     const PLAIN: &[u8] = include_bytes!("../tests/fixtures/diff/plain.png");
     const BLOCK: &[u8] = include_bytes!("../tests/fixtures/diff/block.png");
+    const NOISE_A: &[u8] = include_bytes!("../tests/fixtures/diff/noise-a.png");
+    const NOISE_B: &[u8] = include_bytes!("../tests/fixtures/diff/noise-b.png");
+    const NOISE_EXPECTED: &[u8] = include_bytes!("../tests/fixtures/diff/noise-expected.png");
 
     fn frame(png: &[u8]) -> Frame {
         decode_png(png).unwrap()
@@ -553,6 +566,20 @@ mod tests {
         assert_eq!(compare(&a, &b, 0.02).count, 202);
         assert_eq!(pixelmatch(&a, &b, 0.1, true).count, 239, "includeAA: anti-aliased pixels must be counted");
         assert_eq!(compare(&frame(PLAIN), &frame(BLOCK), 0.1).count, 200);
+    }
+
+    /// The 70x50 pair has changes on every corner and edge, so the image-edge branches of the
+    /// anti-aliasing test run, and 70x50 is no multiple of 16, so the boxes are clipped.
+    /// Oracle (scripts/make-diff-fixtures.mjs): counts 407 / 407 / 425, one box (0,0,70,50) of 407 pixels.
+    #[test]
+    fn matches_pixelmatch_on_a_noisy_image_with_changes_on_every_edge() {
+        let (a, b) = (frame(NOISE_A), frame(NOISE_B));
+        let c = compare(&a, &b, 0.1);
+        assert_eq!(c.count, 407);
+        assert_eq!(c.picture.rgb, frame(NOISE_EXPECTED).rgb, "diff picture differs from pixelmatch's");
+        assert_eq!(compare(&a, &b, 0.03).count, 407);
+        assert_eq!(pixelmatch(&a, &b, 0.1, true).count, 425, "includeAA: anti-aliased pixels must be counted");
+        assert_eq!(regions(&c.picture), vec![Region { x: 0, y: 0, w: 70, h: 50, pixels: 407 }]);
     }
 
     /// 2. Changed pixels are exactly red; the rest are grey and lighter than the source.
@@ -684,6 +711,37 @@ mod tests {
         assert_eq!(at(108 + 25, 10), vec![0, 0, 0]); // after
         assert_eq!(at(216 + 25, 10), RED.to_vec()); // diff
         assert_eq!(at(104, 10), vec![40, 40, 40]); // the gap
+    }
+
+    #[test]
+    fn mask_outside_the_tile_negative_or_empty_changes_nothing_it_should_not() {
+        let mut f = Frame { w: 4, h: 3, rgb: vec![9; 4 * 3 * 3] };
+        let green = |f: &Frame| f.rgb.chunks_exact(3).filter(|p| *p == [0, 255, 0]).count();
+        for m in [(4, 0, 5, 5), (0, 3, 5, 5), (9, 9, 1, 1), (0, 0, 0, 5), (0, 0, 5, 0), (-9, -9, 5, 5), (1, 1, -2, 2)] {
+            blank(&mut f, &Mask { x: m.0, y: m.1, w: m.2, h: m.3 });
+            assert_eq!(green(&f), 0, "mask {m:?} must not touch the tile");
+        }
+        blank(&mut f, &Mask { x: -1, y: -1, w: 3, h: 3 }); // hangs off the top left: clipped to 2x2
+        assert_eq!(green(&f), 4);
+        blank(&mut f, &Mask { x: 3, y: 2, w: 100, h: 100 }); // hangs off the bottom right: the last pixel
+        assert_eq!(green(&f), 5);
+    }
+
+    #[test]
+    fn empty_folders_are_an_error_not_an_identical_result() {
+        let d = scratch("empty");
+        let (before, after) = (d.join("b"), d.join("a"));
+        std::fs::create_dir_all(&before).unwrap();
+        std::fs::create_dir_all(&after).unwrap();
+        let e = run(&args(&before, &after)).unwrap_err().to_string();
+        assert!(e.contains("no PNG tiles"), "{e}");
+        assert_eq!(main(DiffArgs { check: true, ..args(&before, &after) }), 2);
+    }
+
+    #[test]
+    fn threshold_and_min_percent_must_be_finite_numbers() {
+        assert_eq!(finite_number("0.25"), Ok(0.25));
+        assert!(finite_number("nan").is_err() && finite_number("inf").is_err() && finite_number("x").is_err());
     }
 
     #[test]
