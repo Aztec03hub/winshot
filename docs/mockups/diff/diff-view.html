@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>winshot diff view</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1b1f24;--mute:#5b6570;--line:#d8dde3;--red:#ff0000;--scr:#f1f3f5;--scr2:#e4e8ec;--txt:#37404a;--on:#2f8f4e;--off:#aab3bd;--acc:#1f6feb}
+:root[data-theme=dark]{--bg:#0d1117;--card:#161b22;--ink:#e6edf3;--mute:#9aa6b2;--line:#30363d;--scr:#1e242c;--scr2:#2a323c;--txt:#c3ccd6;--on:#3fb868;--off:#5a6573;--acc:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,Segoe UI,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:24px 16px 40px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:26px 0 6px}p{margin:4px 0 10px;color:var(--mute)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:10px 0;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font:13px Consolas,ui-monospace,monospace}th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mute);font-weight:600}
+.bad{color:#d1242f;font-weight:700}[data-theme=dark] .bad{color:#ff7b72}.ok{color:var(--on)}
+.sheet{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+@media(max-width:700px){.sheet{grid-template-columns:1fr}}
+figure{margin:0}figcaption{font:12px Consolas,ui-monospace,monospace;color:var(--mute);margin:0 0 4px}
+.shot{position:relative;aspect-ratio:16/10;background:var(--scr);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.bar{position:absolute;left:0;right:0;top:0;height:9%;background:var(--scr2)}
+.line{position:absolute;height:4%;background:var(--txt);opacity:.55;border-radius:2px}
+.tog{position:absolute;left:12%;top:34%;width:12%;height:8%;border-radius:20px;background:var(--off)}
+.tog::after{content:"";position:absolute;top:12%;left:6%;width:42%;height:76%;border-radius:50%;background:#fff}
+.tog.on{background:var(--on)}.tog.on::after{left:52%}
+.pill{position:absolute;left:62%;top:62%;width:26%;height:9%;border-radius:4px;background:var(--on);opacity:.9}
+.diff .shot{background:#fff}[data-theme=dark] .diff .shot{background:#fff}
+.diff .grey{position:absolute;inset:0;filter:grayscale(1) brightness(1.9) contrast(.35);opacity:.55}
+.diff .grey .shot-in{position:absolute;inset:0;background:var(--scr)}
+.box{position:absolute;background:var(--red)}
+.note li{margin:3px 0;color:var(--mute)}.note code{font:13px Consolas,ui-monospace,monospace;background:var(--line);padding:1px 5px;border-radius:4px;color:var(--ink)}
+</style></head><body>
+<script>var t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.setAttribute('data-theme',t)</script>
+<main>
+<h1>winshot diff: what an agent and Phil see</h1>
+<p>Fake data: DaVinci Resolve, one toggle clicked. Same idea as the Mockup Lock review pages: the before picture goes grey and every changed pixel is bright red. The first table is what an agent reads; the sheet is what Phil looks at.</p>
+
+<h2>The table (printed, and saved as <code>report.md</code> in the set folder)</h2>
+<div class="card"><table>
+<tr><th>tile</th><th>before</th><th>after</th><th>changed</th><th>regions (x,y,w,h in the tile)</th></tr>
+<tr><td>1of2</td><td>before-1of2.png</td><td>after-1of2.png</td><td class="ok">0.00%</td><td>none</td></tr>
+<tr><td>2of2</td><td>before-2of2.png</td><td>after-2of2.png</td><td class="bad">0.31%</td><td class="bad">(412,88,64,28) (905,310,180,22)</td></tr>
+</table></div>
+
+<h2>The sheet for a changed tile: <code>sheet-2of2.png</code> (before | after | diff)</h2>
+<div class="card"><div class="sheet">
+<figure><figcaption>before-2of2.png</figcaption><div class="shot"><div class="bar"></div>
+<div class="line" style="left:12%;top:16%;width:40%"></div><div class="line" style="left:12%;top:24%;width:28%"></div>
+<div class="tog"></div><div class="line" style="left:28%;top:36%;width:24%"></div>
+<div class="line" style="left:12%;top:52%;width:60%"></div><div class="line" style="left:12%;top:80%;width:34%"></div></div></figure>
+<figure><figcaption>after-2of2.png</figcaption><div class="shot"><div class="bar"></div>
+<div class="line" style="left:12%;top:16%;width:40%"></div><div class="line" style="left:12%;top:24%;width:28%"></div>
+<div class="tog on"></div><div class="line" style="left:28%;top:36%;width:24%"></div>
+<div class="line" style="left:12%;top:52%;width:60%"></div><div class="pill"></div><div class="line" style="left:12%;top:80%;width:34%"></div></div></figure>
+<figure class="diff"><figcaption>diff-2of2.png &nbsp; 0.31% changed</figcaption><div class="shot"><div class="grey"><div class="shot-in"></div><div class="bar"></div>
+<div class="line" style="left:12%;top:16%;width:40%"></div><div class="line" style="left:12%;top:24%;width:28%"></div><div class="tog"></div><div class="line" style="left:28%;top:36%;width:24%"></div>
+<div class="line" style="left:12%;top:52%;width:60%"></div><div class="line" style="left:12%;top:80%;width:34%"></div></div>
+<div class="box" style="left:12%;top:34%;width:12%;height:8%;border-radius:20px"></div><div class="box" style="left:62%;top:62%;width:26%;height:9%;border-radius:4px"></div></div></figure>
+</div></div>
+
+<h2>Notes for the decision</h2>
+<div class="card note"><ul>
+<li><b>Style:</b> the grey-plus-red picture is the same algorithm groundwork-ui and griffy use (pixelmatch, threshold 0.1). I would port it to Rust, so the numbers match theirs exactly.</li>
+<li><b>Pairing:</b> the after capture reuses the before capture's target and tile cuts, so tile N of before is always tile N of after.</li>
+<li><b>Accuracy:</b> the percentage and regions come from the lossless full-resolution frames, so a 12 px toggle is not lost to the downscale. The pictures are tiled the same way as the before set so Claude can still read them.</li>
+<li><b>Two existing PNGs:</b> <code>winshot diff a.png b.png</code> gives the same table and picture (agent-cursor frames).</li>
+<li><b>Not a pixel match:</b> anything under the threshold (font smoothing, tiny colour noise) is not counted, and masks hide clocks or cursors.</li>
+</ul></div>
+</main></body></html>

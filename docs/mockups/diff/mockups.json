@@ -1,0 +1,4 @@
+{
+  "check": false,
+  "pages": ["cli", "diff-view"]
+}

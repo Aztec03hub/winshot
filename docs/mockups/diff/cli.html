@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>winshot diff CLI</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1b1f24;--mute:#5b6570;--line:#d8dde3;--term:#0f1419;--term-ink:#d7dde4;--ok:#7ee787;--bad:#ff6b6b;--dim:#8b96a3;--acc:#1f6feb}
+:root[data-theme=dark]{--bg:#0d1117;--card:#161b22;--ink:#e6edf3;--mute:#9aa6b2;--line:#30363d;--term:#010409;--term-ink:#d7dde4;--acc:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,Segoe UI,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:24px 16px 40px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 6px}p{margin:4px 0 10px;color:var(--mute)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:10px 0}
+pre{margin:0;background:var(--term);color:var(--term-ink);border-radius:8px;padding:14px 16px;overflow-x:auto;font:13px/1.55 Consolas,ui-monospace,monospace}
+.c{color:var(--dim)}.g{color:var(--ok)}.r{color:var(--bad)}.y{color:#e3b341}
+ul{margin:6px 0 0 18px;padding:0;color:var(--mute)}li{margin:3px 0}code{font:13px Consolas,ui-monospace,monospace;background:var(--line);padding:1px 5px;border-radius:4px;color:var(--ink)}
+</style></head><body>
+<script>var t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.setAttribute('data-theme',t)</script>
+<main>
+<h1>winshot diff: the proposed command line</h1>
+<p>Fake data. One agent flow: capture before, click one control, capture after, read the answer. Paths shown are the WSL view.</p>
+
+<h2>1. Capture the before set</h2>
+<div class="card"><pre><span class="c">$</span> winshot before --window "DaVinci Resolve" --name toggle
+set <b>toggle</b>   window "DaVinci Resolve" 0x4114c   3840x2160   <span class="c">(2 tiles, tiles fixed by this capture)</span>
+  before-1of2.png   1617x1008
+  before-2of2.png   1617x1008
+saved in /mnt/c/Users/plafayette/AppData/Local/winshot/diffs/toggle/</pre>
+<ul><li>Same sizing as a plain <code>winshot</code> run: one image or several tiles, whichever Claude needs to read the text.</li>
+<li>Also keeps the lossless full-resolution frame in the set folder, because the pixel comparison runs on that, not on the shrunk tiles.</li></ul></div>
+
+<h2>2. Do the click, then capture the after set and diff it</h2>
+<div class="card"><pre><span class="c">$</span> winshot after --name toggle
+<span class="c">(same window, same tile cuts as the before set; fails loudly if the window is gone or its size changed)</span>
+
+tile   before             after              changed   regions (x,y,w,h in the tile)
+1of2   before-1of2.png    after-1of2.png     <span class="g">0.00%</span>     none
+2of2   before-2of2.png    after-2of2.png     <span class="r">0.31%</span>     <span class="r">2</span>: (412,88,64,28) (905,310,180,22)
+
+<b>CHANGED</b> in 1 of 2 tiles. Read: diff-2of2.png
+diffs in /mnt/c/Users/plafayette/AppData/Local/winshot/diffs/toggle/</pre>
+<ul><li>The table is the answer: an agent can stop here without opening an image.</li>
+<li><code>--sheet</code> adds one <code>sheet-N.png</code> per changed tile: before | after | diff side by side (shown on the next page).</li></ul></div>
+
+<h2>3. Two PNGs you already have (agent-cursor frames, any files)</h2>
+<div class="card"><pre><span class="c">$</span> winshot diff frame-41.png frame-42.png
+tile   before          after           changed   regions (x,y,w,h)
+1of1   frame-41.png    frame-42.png    <span class="r">1.20%</span>     <span class="r">1</span>: (610,402,38,38)
+
+<b>CHANGED</b>. Read: diff-frame-41-frame-42.png</pre>
+<ul><li>Two folders of tiles work too: <code>winshot diff DIR_BEFORE DIR_AFTER</code> pairs files by their <code>-NofM</code> name.</li>
+<li>Different image sizes are refused with both sizes printed, never padded and compared silently.</li></ul></div>
+
+<h2>Options</h2>
+<div class="card"><ul>
+<li><code>--threshold 0.1</code> per-pixel colour tolerance, the same value groundwork-ui and griffy use. <code>--min-percent</code> ignores a tile below that share (default 0, report everything).</li>
+<li><code>--mask x,y,w,h</code> (repeatable) blanks a region both sides, for a clock or a cursor. <code>--cursor</code> stays off by default so the pointer never counts as a change.</li>
+<li><code>--check</code> exits 1 when anything changed (0 when identical, 2 on error), for scripts.</li>
+<li><code>--out DIR</code> overrides the set folder.</li>
+</ul></div>
+</main></body></html>
