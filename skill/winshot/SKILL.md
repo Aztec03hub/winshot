@@ -88,6 +88,31 @@ are already Claude-sized and live, by default, in `/mnt/c/Users/<user>/Pictures/
 is attached, read the newest: `ls -t /mnt/c/Users/<user>/Pictures/winshot | head -3`. Do not
 start or stop the hotkey yourself (`winshot hotkey --status` only tells you whether it runs).
 
+## Proving what a click changed
+
+```bash
+winshot before --name save --window "Notepad"   # capture the set (no target = primary display only)
+# ...click, type, whatever you are testing...
+winshot after --name save --check               # same target, same cuts, then the table
+```
+
+Read the table first. `changed` is the share of pixels that differ, `regions` the boxes
+(x,y,w,h in the tile, 16 px cells) around them. It ends `IDENTICAL` (stop there: nothing
+changed) or `CHANGED ... Read: <pictures>`: then open only those `diff-N.png` files (changed
+pixels red on a faded grey copy of the before image). Add `--sheet` for before | after | diff.
+
+- `winshot diff A B` compares two existing PNGs or two folders of `-NofM` tiles, e.g. agent-cursor
+  frames `C:\Users\plafayette\AppData\Local\agent-cursor\frames\frame-N.png` (the shim maps WSL paths).
+- `--mask x,y,w,h` (repeatable, tile coordinates) blanks a clock or spinner; a negative start
+  needs `--mask=-5,0,3,3`. `--min-percent P` ignores tiles below P% changed.
+- `--check`: exit 0 identical, 1 changed, 2 error. Without it the exit is 0 unless something failed.
+- `--cursor` is off by default, so a moving pointer is not a change. `--name`: 1-64 letters,
+  digits, `_ - .`; running `before` again replaces the set. Files live in
+  `%LOCALAPPDATA%\winshot\diffs\<name>\`; the `diffs in` line prints the path.
+- `after` refuses (exit 2) if the window is gone or its size changed: run `before` again.
+  Transparent PNGs are refused; differently sized images are refused with both sizes.
+- Not for a pure look at the screen: use plain `winshot`.
+
 ## Messages and what to do
 
 | message | meaning | action |

@@ -682,6 +682,33 @@ menu bar and a lone Win the Start menu.
 
 ---
 
+## 6c. before/after diff
+
+`winshot before`, `after` and `diff` answer "did that click change anything" with numbers an
+agent can read before it opens any picture.
+
+- **Pixel test**: a port of pixelmatch 8.0.0, the version griffy and groundwork-ui run, with its
+  default tolerance 0.1 (`--threshold`). Anti-aliased pixels are drawn yellow and not counted. The
+  test fixtures were produced by node's pixelmatch, so counts match theirs exactly.
+- **Regions**: changed pixels are counted per 16 px cell, cells within 2 cells are joined, and
+  each group gets one box (a port of griffy's `compare.ts` `cluster`). Boxes are x,y,w,h in the tile.
+- **No alpha**: a `Frame` has no alpha channel, so a see-through pixel would be compared by its
+  hidden colour. Transparent PNGs are refused instead (fully opaque ones that carry an alpha
+  channel are fine).
+- **Lossless crops, tile-sized pictures**: the comparison runs on the lossless crops of the
+  saved tile cuts, never on the Claude-sized output, so downscaling can't hide or invent a
+  change. The diff and sheet pictures are tile-sized.
+- **Saved cuts**: `before` writes `set.toml` (the target and the tile cuts). `after` reads it, so
+  both sides are cut identically; if the frame size differs the cuts no longer fit and `after`
+  stops (exit 2) rather than compare shifted tiles.
+- **Default target**: no target flag means the primary display only. A set is one target, and
+  plain `winshot` shoots every display.
+- **Cursor** is off by default, so a pointer move is not a change.
+- **Red stays visible**: changed pixels are pure red on a faded grey copy of the before image,
+  so even a one-pixel change is easy to find. (The source paints pixels, not whole cells.)
+
+---
+
 ## 7. Crates
 
 | need | crate |
