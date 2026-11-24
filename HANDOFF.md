@@ -69,8 +69,14 @@ So this rig **is** mixed-DPI, the hard case, and it is handled. The regression o
 | `winshot hotkey` (global key: focused display -> file + clipboard) | done 2026-10-09 (DESIGN 6b): detached daemon, autostart, prune, `--log`, `scripts/check-hotkey.py`, eight review rounds fixed; works in a live `mstsc` window via a short-lived keyboard hook on its own thread (the client's own hook otherwise swallows the key); each quick press gets its own frame, saving runs on a bounded worker; **the final pushed version was tried live by Phil in his RDP session (several presses and a hold) and worked as expected**; other remote clients untested |
 | API confirmation | **done 2026-09-23**: `count_tokens` matched winshot on every image (patches + 3); Claude legibility measured (estimated $0.40; usage not logged) |
 
-A stage-by-stage walkthrough of the default mode with real images (tall page, laptop screen,
-desktop) is published at https://claude.ai/artifact/Qu2XRCf5ScDqospmara6PZ (private to Phil).
+| `winshot diff`, `before`, `after` (prove what a click changed) | done 2026-11-16, ASK-1020 ruled A, pushed as `d0dfc6d` (ASK-1042): pixelmatch 8.0.0 port with the compare.ts 16 px clustering, parity-tested against node on committed fixtures; `before`/`after` keep one target and one set of tile cuts in `%LOCALAPPDATA%\winshot\diffs\<name>\set.toml`; seven fresh review rounds; docs in README, `skill/winshot/SKILL.md`, `docs/GUIDE.md`, DESIGN 6c |
+| hotkey autostart | on since 2026-11-15 (`winshot hotkey --autostart on`, HKCU Run key `winshot-hotkey`); `--autostart off` reverses it |
+
+The old stage-by-stage walkthrough of the default mode was a claude.ai Artifact. It no longer
+exists, and Phil's rule is that every page he views is a local tailnet link, never an Artifact.
+The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161, serves
+`docs/mockups` only), at `http://msi-wsl.tail6c27f6.ts.net:8161/diff/cli.html` (always the
+`msi-wsl` hostname, never the raw tailnet IP).
 
 ## Not done, deliberately
 
@@ -79,6 +85,22 @@ desktop) is published at https://claude.ai/artifact/Qu2XRCf5ScDqospmara6PZ (priv
 - Palette sorted by frequency: first-seen order; no measured effect.
 - No calibration is cached on this machine yet. Run `winshot calibrate --display 1` with a
   terminal filling the display; `--scale auto` uses DPI-derived values until then.
+
+## Open work (nothing else is pending; check here before asking)
+
+- **Agent-cursor frame workflow, end to end.** `diff` on two saved frames is proven
+  (`frame-962` vs `frame-963`: 20.52% in 9 regions). `before`/`after` against a live window is
+  proven by tests and one smoke run, but no agent has run the full capture, click, capture, read
+  loop yet. video-studio is expected to be first; fix anything it finds.
+- **Known low gaps from review round 7, deliberately left:** if `after` fails on a size change,
+  the previous after/diff pictures stay in the set folder; two simultaneous runs on one set
+  folder can race (no lock); stale pictures from an earlier run with a different tile count
+  survive; tiles can overlap where no blank row allows a clean cut, so one changed pixel can
+  count in two tiles; `--cursor` isn't stored in `set.toml`.
+- **Markdown for Phil** goes as a rendered tailnet link. `winshot-view` serves only
+  `docs/mockups`; to show him `docs/GUIDE.md` or `docs/DESIGN.md`, serve them (widen `--dir`
+  in `~/.config/systemd/user/winshot-view.service`, `daemon-reload`, restart) and open the link
+  first to confirm it renders.
 
 ## Open (DESIGN §8)
 
@@ -102,7 +124,7 @@ older `ZNTHROPIC_API_KEY` line is a revoked key (401).
 ## Verify
 
 ```bash
-./build.sh test                        # 32 unit tests
+./build.sh test                        # 64 unit tests (diff parity, before/after, hotkey, sizing)
 python3 scripts/check-legibility.py    # OCR sweep, mixed sizes, tall page
 python3 scripts/check-fx.py            # flash on screen and not in the shot; sound plays (you will see and hear it)
 python3 scripts/check-hotkey.py        # hotkey press -> files + clipboard (pixels compared); stop your own hotkey first (`winshot hotkey --stop`); --inject sends real keys
