@@ -71,6 +71,7 @@ So this rig **is** mixed-DPI, the hard case, and it is handled. The regression o
 
 | `winshot diff`, `before`, `after` (prove what a click changed) | done 2026-11-16, ASK-1020 ruled A, pushed as `d0dfc6d` (ASK-1042): pixelmatch 8.0.0 port with the compare.ts 16 px clustering, parity-tested against node on committed fixtures; `before`/`after` keep one target and one set of tile cuts in `%LOCALAPPDATA%\winshot\diffs\<name>\set.toml`; seven fresh review rounds; docs in README, `skill/winshot/SKILL.md`, `docs/GUIDE.md`, DESIGN 6c |
 | hotkey autostart | on since 2026-11-15 (`winshot hotkey --autostart on`, HKCU Run key `winshot-hotkey`); `--autostart off` reverses it |
+| false splits on icon badges | fixed 2026-11-30 (DESIGN 5), all in `src/calibrate.rs`: a tiny badge inside a file icon, repeated on 5 or more rows, no longer sets the scale (`repeated_badges`); a badge OCR glued to the start of a file name is split off first (`split_glued_badges`); capitals whose only stretching mark is an underscore use box ratio 1.2, measured, not 1.45. A 3840x2400 remote-desktop screen that came out as 2 images (7,577 to 8,646 tokens) is now 1 image at x0.521, 3,243 tokens. Hidden `--dump-text` prints what set the scale. The 1.2 ratio comes from 5 words in one font: measure a smaller size and Consolas if a caps line ever reads badly |
 
 The old stage-by-stage walkthrough of the default mode was a claude.ai Artifact. It no longer
 exists, and Phil's rule is that every page he views is a local tailnet link, never an Artifact.
@@ -124,7 +125,7 @@ older `ZNTHROPIC_API_KEY` line is a revoked key (401).
 ## Verify
 
 ```bash
-./build.sh test                        # 64 unit tests (diff parity, before/after, hotkey, sizing)
+./build.sh test                        # 73 unit tests (diff parity, before/after, hotkey, sizing)
 python3 scripts/check-legibility.py    # OCR sweep, mixed sizes, tall page
 python3 scripts/check-fx.py            # flash on screen and not in the shot; sound plays (you will see and hear it)
 python3 scripts/check-hotkey.py        # hotkey press -> files + clipboard (pixels compared); stop your own hotkey first (`winshot hotkey --stop`); --inject sends real keys
