@@ -687,7 +687,7 @@ mod tests {
     fn a_glued_badge_column_splits_and_the_badge_is_dropped() {
         // 8 rows of an icon badge "SQL" (11 px box) glued to "ao" (14 px), then real names.
         let mut lines: Vec<Line> = (0..8).map(|i| boxed(100.0 + 48.0 * i as f32, 225.0, &[("SQL", 11.0), ("ao", 14.0)])).collect();
-        lines.extend((0..8).map(|i| boxed(600.0 + 48.0 * i as f32, 300.0, &[("-0x_views-outside", 23.0)])));
+        lines.extend((0..8).map(|i| boxed(600.0 + 48.0 * i as f32, 300.0, &[("file-0x_name-here", 23.0)])));
         let split = split_glued_badges(lines);
         assert_eq!(split.len(), 24, "8 glued lines became 16, the 8 names stay");
         assert!(split.iter().any(|l| l.words == ["SQL"] && l.h == 11.0));
