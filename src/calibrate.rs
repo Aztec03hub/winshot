@@ -29,6 +29,10 @@ const MIN_CLASS_CHARS: usize = 24;
 /// ...and this many at the size itself (within 10% of it), so a lone short label just
 /// below a real group (a 3-letter tab title under 15 px labels) cannot pin it either.
 const MIN_AT_SIZE_CHARS: usize = 12;
+/// A one-word label of at most this many letters/digits, repeated on at least
+/// `BADGE_REPEATS` lines, is icon art (see `repeated_badges`).
+const BADGE_MAX_CHARS: usize = 4;
+const BADGE_REPEATS: usize = 5;
 /// Lines within this height ratio count as one text size.
 const CLASS_SPAN: f32 = 1.2;
 /// What a text line is made of. Claude's legibility threshold and OCR's height error
@@ -256,10 +260,26 @@ pub fn shape_scale(lines: &[Line]) -> Option<(f64, SmallText, Shape)> {
     })
 }
 
+/// The lines that are not repeated glyph badges. A badge is a line of ONE word of at most
+/// 4 letters/digits whose exact text sits on at least 5 such lines: OCR reads the tiny
+/// "SQL" inside a file-type icon once per row of a file tree. Measured case: a 3840x2400
+/// Snowflake page had 30 such "SQL" lines (8 px tall) that forced 2 tiles instead of 1.
+/// Distinct short words (row numbers 1..27, "OK", "ID") and any multi-word line still count.
+pub fn repeated_badges(lines: &[Line]) -> Vec<Line> {
+    let short = |l: &Line| l.words.len() == 1 && l.words[0].chars().count() <= BADGE_MAX_CHARS;
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for l in lines.iter().filter(|l| short(l)) {
+        *seen.entry(&l.words[0]).or_default() += 1;
+    }
+    lines.iter().filter(|l| !(short(l) && seen[l.words[0].as_str()] >= BADGE_REPEATS)).cloned().collect()
+}
+
 /// Every letter-shape group that has real text: the scale it needs, its smallest text
 /// (real height), and the shape. `shape_scale` takes the most demanding.
 pub fn shape_groups(lines: &[Line]) -> Vec<(f64, SmallText, Shape)> {
     let mut out = Vec::new();
+    let all = lines.len();
+    let lines = &repeated_badges(lines);
     for shape in [Shape::Text, Shape::Caps, Shape::Digits] {
         let group: Vec<Line> = lines
             .iter()
@@ -267,7 +287,7 @@ pub fn shape_groups(lines: &[Line]) -> Vec<(f64, SmallText, Shape)> {
             .map(|l| Line { h: (l.h as f64 / shape.ocr_ratio(&l.words)) as f32, ..l.clone() })
             .collect();
         let Some(mut small) = smallest_text(&group) else { continue };
-        small.all_lines = lines.len();
+        small.all_lines = all;
         let need = (shape.safe_px() / small.h as f64).clamp(MIN_SCALE, 1.0);
         out.push((need, small, shape));
     }
@@ -483,6 +503,31 @@ mod tests {
         // With real content at 13 px, 13 px sets it.
         let lines = vec![line(13.0, "STATUS READY BRANCH MAIN"), line(15.0, "INSERTIONS DELETIONS MODIFIED MOVED")];
         assert!((shape_scale(&lines).unwrap().1.h - 13.0 / 0.9).abs() < 1e-3);
+    }
+
+    #[test]
+    fn repeated_icon_badges_do_not_set_the_scale() {
+        let mut lines: Vec<Line> = (0..30).map(|_| line(11.0, "SQL")).collect();
+        lines.extend((0..10).map(|_| line(19.0, "BASE TABLE OBJECT_TYPE")));
+        let (_, small, _) = shape_scale(&lines).unwrap();
+        assert!((small.h - 19.0 / 1.45).abs() < 1e-3, "{}", small.h);
+        assert_eq!(small.all_lines, 40);
+        // Four copies is under the threshold: they still count.
+        let mut few: Vec<Line> = (0..4).map(|_| line(11.0, "SQL")).collect();
+        few.extend((0..4).map(|_| line(11.0, "SQL FILE")));
+        few.push(line(19.0, "BASE TABLE OBJECT_TYPE"));
+        assert!((shape_scale(&few).unwrap().1.h - 11.0 / 1.45).abs() < 1e-3); // Q stretches the box
+    }
+
+    #[test]
+    fn distinct_short_numbers_and_repeated_phrases_still_count() {
+        let mut nums: Vec<Line> = (1..28).map(|n| line(10.0, &n.to_string())).collect();
+        nums.push(line(30.0, "body text of the document here"));
+        assert_eq!(shape_scale(&nums).unwrap().1.h, 10.0);
+        // A repeated multi-word small line is real text.
+        let mut rep: Vec<Line> = (0..8).map(|_| line(11.0, "SQL FILE TYPE")).collect();
+        rep.push(line(30.0, "body text of the document here"));
+        assert_eq!(repeated_badges(&rep).len(), 9);
     }
 
     #[test]

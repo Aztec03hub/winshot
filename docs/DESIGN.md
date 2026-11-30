@@ -232,7 +232,14 @@ real content**:
 - each OCR line's height is its tallest word box;
 - the smallest size is the lowest height `h` whose lines within `[h, 1.2h]` hold at least
   24 letters or digits, so an icon misread as "e" or a lone badge digit cannot pin it;
-- recall is measured on that group's words only.
+- recall is measured on that group's words only;
+- repeated icon badges are dropped first (`calibrate::repeated_badges`): a line of ONE word
+  of at most 4 letters or digits whose exact text sits on at least 5 such lines. Measured
+  on a 3840x2400 Snowflake page: OCR read the tiny "SQL" inside a file-type icon on 30
+  rows (8 px real height), which set the Caps scale at x0.923 and forced 2 tiles (8646
+  tokens). With them ignored the next smallest Caps text (a 13 px column header row) needs
+  x0.534, so the page fits one 2000x1250 image (3243 tokens). Distinct short words (row
+  numbers 1..27, "OK") and every multi-word line, repeated or not, still count.
 
 Unit tests pin the two edges: one small status line among 40 body lines sets the floor;
 two stray single-character specks do not. The falsifiable end-to-end check
