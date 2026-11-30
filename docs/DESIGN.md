@@ -242,7 +242,19 @@ real content**:
   rows (8 px real height), which set the Caps scale at x0.923 and forced 2 tiles (8646
   tokens). With them ignored the next smallest Caps text (a 13 px column header row) needs
   x0.534, so the page fits one 2000x1250 image (3243 tokens). Distinct short words (row
-  numbers 1..27) and every multi-word line, repeated or not, still count.
+  numbers 1..27) and every multi-word line, repeated or not, still count, except for
+  glued badges (next bullet);
+- glued badges are split off first (`calibrate::split_glued_badges`): Windows OCR joins an
+  icon's badge to the first letters of the file name beside it ("SQL" + "ao") into one
+  line whose height is the badge's. Word heights cannot find that seam: in prose, 124 of
+  190 adjacent word pairs differ by more than 15% and 40 by more than 40% (x-height-only
+  "no" beside "customer,"), while the glued pairs measured 0.55-0.89. The seam is found by
+  repetition instead: the same word of at most 4 letters or digits starting a multi-word
+  line at the same x (within 3 px) on at least 5 lines, and at most 0.9 of the tallest
+  other word in its line. That word becomes its own one-word line and the rest keeps its
+  own height and rect, so the badge rule above judges both. A one-off small glyph glued
+  to a header ("A EVENT_TYPE") is not split; `--dump-text` prints per-word heights and
+  lists every split line.
 
 Unit tests pin the two edges: one small status line among 40 body lines sets the floor;
 two stray single-character specks do not. The falsifiable end-to-end check

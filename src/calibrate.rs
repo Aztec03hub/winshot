@@ -37,6 +37,10 @@ const BADGE_REPEATS: usize = 5;
 /// and at most this multiple of its own legibility threshold (SQL: 0.58 and 1.09).
 const BADGE_MAX_VS_TEXT: f64 = 0.6;
 const BADGE_MAX_VS_SAFE: f64 = 1.2;
+/// Glued badge + name (see `split_glued_badges`): same x within this many px, and the
+/// badge word at most this fraction of the tallest other word (measured pairs 0.55-0.89).
+const BADGE_X_TOL: f32 = 3.0;
+const GLUE_MAX_RATIO: f32 = 0.9;
 /// Lines within this height ratio count as one text size.
 const CLASS_SPAN: f32 = 1.2;
 /// What a text line is made of. Claude's legibility threshold and OCR's height error
@@ -144,6 +148,17 @@ pub struct Line {
     pub words: Vec<String>,
     /// Bounding box in the measured image's pixels: x, y, w, h.
     pub rect: (f32, f32, f32, f32),
+    /// Each word's own box (x, y, w, h), parallel to `words`; empty in hand-built lines.
+    pub wr: Vec<(f32, f32, f32, f32)>,
+}
+
+impl Line {
+    /// A line from words and their boxes: tallest word height, union rect.
+    fn from_words(words: Vec<String>, wr: Vec<(f32, f32, f32, f32)>) -> Line {
+        let h = wr.iter().map(|r| r.3).fold(0.0, f32::max);
+        let (x0, y0, x1, y1) = wr.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |a, r| (a.0.min(r.0), a.1.min(r.1), a.2.max(r.0 + r.2), a.3.max(r.1 + r.3)));
+        Line { h, words, rect: (x0, y0, x1 - x0, y1 - y0), wr }
+    }
 }
 
 /// The smallest text size with real content.
@@ -217,12 +232,22 @@ pub fn calibrate(f: &Frame) -> Result<Verdict> {
 
 /// Every OCR line of `f`, for `--dump-text` (analysis): height, shape, position, words.
 pub fn dump(f: &Frame) -> Result<()> {
-    let lines = ocr_lines(&engine()?, f)?;
+    let engine = engine()?;
+    let raw = ocr_lines_raw(&engine, f)?;
+    let lines = split_glued_badges(raw.clone());
+    let split: Vec<&Line> = raw.iter().filter(|r| !lines.iter().any(|l| l.rect == r.rect && l.words == r.words)).collect();
+    println!("## {} OCR lines, {} after splitting {} glued badge lines:", raw.len(), lines.len(), split.len());
+    for r in &split {
+        println!("##   split: {}", r.words.join(" "));
+    }
     for l in &lines {
         let (x, y, w, h) = l.rect;
         let shape = Shape::of(&l.words);
         let real = l.h as f64 / shape.ocr_ratio(&l.words);
         println!("{:>5.1} {:>5.1} {:<6} {:>5.0},{:<5.0} {:>5.0}x{:<4.0} {}", l.h, real, format!("{:?}", shape), x, y, w, h, l.words.join(" "));
+        if l.wr.len() > 1 {
+            println!("      word heights: {}", l.words.iter().zip(&l.wr).map(|(t, r)| format!("{t}={:.0}", r.3)).collect::<Vec<_>>().join(" "));
+        }
     }
     let groups = shape_groups(&lines);
     let bind = groups.iter().map(|g| g.0).fold(0.0, f64::max);
@@ -338,6 +363,10 @@ pub fn smallest_text(lines: &[Line]) -> Option<SmallText> {
 /// OCR, in bands cut at blank rows/columns when the image exceeds the engine's
 /// maximum dimension (tall pages), so no band boundary truncates a line's height.
 pub fn ocr_lines(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
+    Ok(split_glued_badges(ocr_lines_raw(engine, f)?))
+}
+
+fn ocr_lines_raw(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
     let max = OcrEngine::MaxImageDimension()?;
     if f.w <= max && f.h <= max {
         return ocr_band(engine, f);
@@ -351,10 +380,42 @@ pub fn ocr_lines(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
         out.extend(ocr_band(engine, &if wide { tile::transpose(&band) } else { band })?.into_iter().map(|mut l| {
             l.rect.0 += ox;
             l.rect.1 += oy;
+            for r in &mut l.wr {
+                r.0 += ox;
+                r.1 += oy;
+            }
             l
         }));
     }
     Ok(out)
+}
+
+/// Windows OCR sometimes glues an icon's tiny badge ("SQL" in a file-type icon) to the
+/// first letters of the file name beside it into ONE line, whose height is then the
+/// badge's and whose letters are misjudged. Word heights alone cannot find the seam:
+/// ordinary prose has neighbouring words at 0.57-0.90 of each other (x-height-only "no"
+/// beside "customer,"), and the glued pairs measured 0.79-0.89. What does mark a badge is
+/// repetition: the same short word, starting its line at the same x (+-`BADGE_X_TOL`) on
+/// at least `BADGE_REPEATS` lines, and visibly smaller than the rest of its line (at most
+/// `GLUE_MAX_RATIO` of the tallest other word). Such a word becomes its own one-word
+/// line, and the rest keeps its own height and rect; `repeated_badges` then judges it.
+fn split_glued_badges(lines: Vec<Line>) -> Vec<Line> {
+    let short = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).count() <= BADGE_MAX_CHARS;
+    let lead = |l: &Line| (l.words.len() > 1 && l.wr.len() == l.words.len() && short(&l.words[0])).then(|| (l.words[0].clone(), l.wr[0].0));
+    let leads: Vec<Option<(String, f32)>> = lines.iter().map(lead).collect();
+    let is_column = |t: &str, x: f32| leads.iter().flatten().filter(|(t2, x2)| t2 == t && (x2 - x).abs() <= BADGE_X_TOL).count() >= BADGE_REPEATS;
+    let mut out = Vec::with_capacity(lines.len());
+    for (l, lead) in lines.into_iter().zip(leads.iter().cloned()) {
+        let tallest_rest = l.wr.iter().skip(1).map(|r| r.3).fold(0.0, f32::max);
+        match lead {
+            Some((t, x)) if is_column(&t, x) && l.wr[0].3 <= tallest_rest * GLUE_MAX_RATIO => {
+                out.push(Line::from_words(l.words[..1].to_vec(), l.wr[..1].to_vec()));
+                out.push(Line::from_words(l.words[1..].to_vec(), l.wr[1..].to_vec()));
+            }
+            _ => out.push(l),
+        }
+    }
+    out
 }
 
 fn ocr_band(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
@@ -367,16 +428,17 @@ fn ocr_band(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
     let bmp = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(&dw.DetachBuffer()?, BitmapPixelFormat::Bgra8, f.w as i32, f.h as i32, BitmapAlphaMode::Ignore)?;
     let mut out = Vec::new();
     for line in engine.RecognizeAsync(&bmp)?.join()?.Lines()? {
-        let (mut h, mut words) = (0f32, Vec::new());
+        let (mut h, mut words, mut wr) = (0f32, Vec::new(), Vec::new());
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for w in line.Words()? {
             let r = w.BoundingRect()?;
             h = h.max(r.Height);
             (x0, y0, x1, y1) = (x0.min(r.X), y0.min(r.Y), x1.max(r.X + r.Width), y1.max(r.Y + r.Height));
             words.push(w.Text()?.to_string());
+            wr.push((r.X, r.Y, r.Width, r.Height));
         }
         if !words.is_empty() {
-            out.push(Line { h, words, rect: (x0, y0, x1 - x0, y1 - y0) });
+            out.push(Line { h, words, rect: (x0, y0, x1 - x0, y1 - y0), wr });
         }
     }
     Ok(out)
@@ -437,7 +499,7 @@ mod tests {
     }
 
     fn line(h: f32, text: &str) -> Line {
-        Line { h, words: text.split(' ').map(String::from).collect(), rect: (0.0, 0.0, 0.0, 0.0) }
+        Line { h, words: text.split(' ').map(String::from).collect(), rect: (0.0, 0.0, 0.0, 0.0), wr: vec![] }
     }
 
     #[test]
@@ -589,6 +651,53 @@ mod tests {
         mixed.extend((0..3).map(|_| line(11.0, "sql")));
         mixed.extend((0..10).map(|_| line(19.0, "BASE TABLE OBJECT_TYPE")));
         assert_eq!(repeated_badges(&mixed).len(), 16);
+    }
+
+    /// A line from (word, height) pairs laid out left to right from `x`, 11 px apart.
+    fn boxed(y: f32, x: f32, words: &[(&str, f32)]) -> Line {
+        let mut x = x;
+        let (t, wr): (Vec<String>, Vec<_>) = words
+            .iter()
+            .map(|(w, h)| {
+                let r = (x, y, 8.0 * w.len() as f32, *h);
+                x += r.2 + 11.0;
+                (w.to_string(), r)
+            })
+            .unzip();
+        Line::from_words(t, wr)
+    }
+
+    #[test]
+    fn a_glued_badge_column_splits_and_the_badge_is_dropped() {
+        // 8 rows of an icon badge "SQL" (11 px box) glued to "ao" (14 px), then real names.
+        let mut lines: Vec<Line> = (0..8).map(|i| boxed(100.0 + 48.0 * i as f32, 225.0, &[("SQL", 11.0), ("ao", 14.0)])).collect();
+        lines.extend((0..8).map(|i| boxed(600.0 + 48.0 * i as f32, 300.0, &[("-0x_views-outside", 23.0)])));
+        let split = split_glued_badges(lines);
+        assert_eq!(split.len(), 24, "8 glued lines became 16, the 8 names stay");
+        assert!(split.iter().any(|l| l.words == ["SQL"] && l.h == 11.0));
+        assert!(split.iter().any(|l| l.words == ["ao"] && l.h == 14.0 && l.rect.0 == 260.0));
+        // The badge rule now sees 8 one-word "SQL" lines; icon-sized (11/1.45 = 7.6 px real).
+        let kept = repeated_badges(&split);
+        assert!(!kept.iter().any(|l| l.words == ["SQL"]));
+        assert_eq!(kept.len(), 16);
+    }
+
+    #[test]
+    fn ordinary_prose_with_mixed_word_heights_is_not_split() {
+        // x-height-only "no" (13) beside "customer," (23): 0.57, far below the badge pairs.
+        let firsts = ["no", "by", "or", "an", "of", "to", "as", "id", "is", "in"];
+        let lines: Vec<Line> = firsts.iter().enumerate().map(|(i, w)| boxed(100.0 + 30.0 * i as f32, 40.0, &[(w, 13.0), ("customer,", 23.0), ("id", 19.0), ("only:", 23.0)])).collect();
+        assert_eq!(split_glued_badges(lines).len(), 10, "10 different short first words at one x: prose, not a badge column");
+    }
+
+    #[test]
+    fn small_words_alone_and_one_off_glue_are_untouched() {
+        // A one-off "A EVENT_TYPE" (no repetition) and a line of only small words stay whole.
+        let lines = vec![boxed(10.0, 1603.0, &[("A", 16.0), ("EVENT_TYPE", 18.0)]), boxed(50.0, 20.0, &[("a", 9.0), ("b", 9.0), ("c", 9.0)])];
+        assert_eq!(split_glued_badges(lines).len(), 2);
+        // Equal-height repeated first words (a real status column) do not split either.
+        let col: Vec<Line> = (0..8).map(|i| boxed(10.0 * i as f32, 20.0, &[("OK", 14.0), ("loaded", 14.0)])).collect();
+        assert_eq!(split_glued_badges(col).len(), 8);
     }
 
     #[test]
