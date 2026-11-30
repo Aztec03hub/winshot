@@ -446,7 +446,13 @@ light and dark, box / (ascender top to descender bottom):
 Every line's real height is its box divided by the largest ratio for its own letters, before
 lines are grouped, so the estimate errs small and the scale large. Brackets, commas, slashes,
 `j`, accented letters and unknown marks can stretch a box, so they make a lowercase line
-full height and a caps or digit line 1.45 (a full-height box over capitals). Quote marks and
+full height and a caps or digit line 1.45 (a full-height box over capitals). The one
+exception is a caps line whose only such mark is an underscore (`SOURCE_CODE`, `EVENT_TYPE`):
+an underscore sits about 2 rows under the baseline, so the box is only 1.125-1.19 of the
+capitals' ink height (measured on the pixels of 5 such words in a 3840x2400 frame: box 18-19
+px over 15-16 ink rows; a parenthesised word measured 25 over 17 = 1.47, so brackets keep
+1.45). Those lines use 1.2; an underscore together with Q, J, a bracket, comma or accent still
+gets 1.45, and digit lines are unchanged (no measurement). Quote marks and
 `t`, `i` reach above x-height and count as tall. A review of the first version found four
 ways it could err the other way (a group ratio taken from the wrong lines, quotes treated as
 x-height, `j` treated as tall-only, caps with brackets); all four are fixed and unit-tested. Without this, "added removed" (17 px box, 22 px

@@ -41,6 +41,8 @@ const BADGE_MAX_VS_SAFE: f64 = 1.2;
 /// badge word at most this fraction of the tallest other word (measured pairs 0.55-0.89).
 const BADGE_X_TOL: f32 = 3.0;
 const GLUE_MAX_RATIO: f32 = 0.9;
+/// OCR box / capital ink height for Caps whose only stretching mark is `_` (see `Shape::ocr_ratio`).
+const UNDERSCORE_CAPS_RATIO: f64 = 1.2;
 /// Lines within this height ratio count as one text size.
 const CLASS_SPAN: f32 = 1.2;
 /// What a text line is made of. Claude's legibility threshold and OCR's height error
@@ -92,12 +94,20 @@ impl Shape {
     ///   Consolas and Segoe UI renders, DESIGN §5d); 0.90 is used. A caps line with a
     ///   bracket, comma, slash or accented letter can be boxed well past cap height, so
     ///   it gets 1.45 (a full-height box over 0.72-high capitals, with margin).
+    /// - Caps whose only stretching mark is an underscore (SOURCE_CODE, EVENT_TYPE): the
+    ///   underscore sits ~2 rows under the baseline, so the box is 1.125-1.19 of the
+    ///   capitals' ink height. Measured on the pixels of 5 such words in a 3840x2400
+    ///   frame (box 18-19 px, capitals 15-16 rows: 18/16, 19/16 x4); 1.2 is used. Any
+    ///   other stretching mark in the line (Q, J, brackets, commas, accents) keeps 1.45;
+    ///   a parenthesised word measured box 25 over 17 rows = 1.47.
     /// - Digits: boxed at 0.96-1.00 of their height; 1.0 is used, 1.45 with such marks.
     pub fn ocr_ratio(self, words: &[String]) -> f64 {
         let stretched = words.iter().flat_map(|w| w.chars()).any(stretches_box);
+        let others_stretch = words.iter().flat_map(|w| w.chars()).any(|c| c != '_' && stretches_box(c));
         match self {
             Shape::Text => text_box_ratio(words),
-            Shape::Caps if stretched => 1.45,
+            Shape::Caps if others_stretch => 1.45,
+            Shape::Caps if stretched => UNDERSCORE_CAPS_RATIO,
             Shape::Caps => 0.90,
             Shape::Digits if stretched => 1.45,
             Shape::Digits => 1.0,
@@ -564,6 +574,12 @@ mod tests {
         assert_eq!(Shape::Caps.ocr_ratio(&w("JOBS")), 1.45, "J drops below the baseline in some fonts");
         assert_eq!(text_box_ratio(&w("Quit added")), 1.0);
         assert_eq!(Shape::Digits.ocr_ratio(&w("1,234")), 1.45);
+        assert_eq!(Shape::Caps.ocr_ratio(&w("A EVENT_TYPE")), 1.2, "an underscore alone sits only ~2 rows under the baseline");
+        assert_eq!(Shape::Caps.ocr_ratio(&w("SOURCE_CODE")), 1.2);
+        assert_eq!(Shape::Caps.ocr_ratio(&w("EVENT_DATETIME)")), 1.45, "a bracket keeps 1.45");
+        assert_eq!(Shape::Caps.ocr_ratio(&w("QUEUED_ITEMS")), 1.45, "Q plus underscore is 1.45");
+        assert_eq!(Shape::Caps.ocr_ratio(&w("JOB_ID")), 1.45);
+        assert_eq!(Shape::Caps.ocr_ratio(&w("LOAN, EVENT_TYPE")), 1.45, "a comma plus underscore is 1.45");
     }
 
     #[test]
