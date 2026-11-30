@@ -717,6 +717,35 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_table_lead_word_that_is_real_text_is_split_but_never_dropped() {
+        // "No 12 items", "OK done", "Mr Smith", "ID 1234": same word, same x, 5 rows each,
+        // lead slightly smaller than the rest. It may split, but the badge rule must keep it
+        // (real text size), and the remainder keeps the full line height.
+        for (lead, rest) in [("No", &[("12", 19.0), ("items", 20.0)][..]), ("OK", &[("done", 20.0)][..]), ("Mr", &[("Smith", 20.0)][..]), ("ID", &[("1234", 20.0)][..])] {
+            let rows: Vec<Line> = (0..6).map(|i| boxed(30.0 * i as f32, 40.0, &[&[(lead, 17.0)][..], rest].concat())).collect();
+            let split = split_glued_badges(rows.clone());
+            assert!(split.len() == 6 || split.len() == 12, "{lead}");
+            assert!(split.iter().filter(|l| l.words[0] != lead).all(|l| l.h == 20.0), "remainder keeps the line height: {lead}");
+            assert_eq!(repeated_badges(&split).len(), split.len(), "nothing real is dropped: {lead}");
+        }
+    }
+
+    #[test]
+    fn split_needs_five_rows_within_three_px_and_ignores_order_and_mid_line_words() {
+        let glued = |i: usize, x: f32| boxed(30.0 * i as f32, x, &[("SQL", 11.0), ("ao", 14.0)]);
+        let n = |xs: &[f32]| split_glued_badges(xs.iter().enumerate().map(|(i, &x)| glued(i, x)).collect()).len();
+        assert_eq!(n(&[225.0, 226.0, 227.0, 228.0, 225.0]), 10, "5 rows within 3 px split");
+        assert_eq!(n(&[225.0, 226.0, 227.0, 228.0]), 4, "4 rows do not");
+        assert_eq!(n(&[225.0, 225.0, 225.0, 225.0, 229.0]), 5, "a fifth row 4 px away does not count (all stay whole)");
+        let mut rows: Vec<Line> = (0..5).map(|i| glued(i, 225.0)).collect();
+        rows.push(boxed(500.0, 100.0, &[("name", 20.0), ("SQL", 11.0), ("ev", 20.0)]));
+        let a = split_glued_badges(rows.clone());
+        rows.reverse();
+        assert_eq!(a.len(), 11, "the mid-line SQL stays inside its line");
+        assert_eq!(split_glued_badges(rows).len(), a.len());
+    }
+
+    #[test]
     fn no_text_gives_none() {
         assert!(smallest_text(&[line(9.0, "ok")]).is_none());
     }
