@@ -33,6 +33,10 @@ const MIN_AT_SIZE_CHARS: usize = 12;
 /// `BADGE_REPEATS` lines, is icon art (see `repeated_badges`).
 const BADGE_MAX_CHARS: usize = 4;
 const BADGE_REPEATS: usize = 5;
+/// ...and only while icon-sized: at most this fraction of the smallest remaining text,
+/// and at most this multiple of its own legibility threshold (SQL: 0.58 and 1.09).
+const BADGE_MAX_VS_TEXT: f64 = 0.6;
+const BADGE_MAX_VS_SAFE: f64 = 1.2;
 /// Lines within this height ratio count as one text size.
 const CLASS_SPAN: f32 = 1.2;
 /// What a text line is made of. Claude's legibility threshold and OCR's height error
@@ -261,33 +265,51 @@ pub fn shape_scale(lines: &[Line]) -> Option<(f64, SmallText, Shape)> {
 }
 
 /// The lines that are not repeated glyph badges. A badge is a line of ONE word of at most
-/// 4 letters/digits whose exact text sits on at least 5 such lines: OCR reads the tiny
-/// "SQL" inside a file-type icon once per row of a file tree. Measured case: a 3840x2400
-/// Snowflake page had 30 such "SQL" lines (8 px tall) that forced 2 tiles instead of 1.
-/// Distinct short words (row numbers 1..27, "OK", "ID") and any multi-word line still count.
+/// 4 letters/digits whose exact text sits on at least 5 such lines (OCR reads the tiny
+/// "SQL" inside a file-type icon once per row of a file tree), AND that is icon-sized: its
+/// real height is at most `BADGE_MAX_VS_TEXT` of the smallest remaining text and at most
+/// `BADGE_MAX_VS_SAFE` of its own legibility threshold. Without the size test a real
+/// table column ("VIEW", "null", "OK" on every row) would be dropped, and a small-font
+/// status column could then be shrunk unreadable. Measured case: a 3840x2400 Snowflake
+/// page had 30 "SQL" lines (7.6 px real, next text 13.1 px) that forced 2 tiles, not 1.
+/// Distinct short words (row numbers 1..27) and any multi-word line always count.
 pub fn repeated_badges(lines: &[Line]) -> Vec<Line> {
     let short = |l: &Line| l.words.len() == 1 && l.words[0].chars().count() <= BADGE_MAX_CHARS;
     let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for l in lines.iter().filter(|l| short(l)) {
         *seen.entry(&l.words[0]).or_default() += 1;
     }
-    lines.iter().filter(|l| !(short(l) && seen[l.words[0].as_str()] >= BADGE_REPEATS)).cloned().collect()
+    let repeated = |l: &Line| short(l) && seen[l.words[0].as_str()] >= BADGE_REPEATS;
+    let rest: Vec<Line> = lines.iter().filter(|l| !repeated(l)).cloned().collect();
+    let Some(next) = raw_groups(&rest).iter().map(|g| g.1.h as f64).reduce(f64::min) else { return lines.to_vec() };
+    let icon_sized = |l: &Line| {
+        let shape = Shape::of(&l.words);
+        let real = l.h as f64 / shape.ocr_ratio(&l.words);
+        real <= next * BADGE_MAX_VS_TEXT && real <= shape.safe_px() * BADGE_MAX_VS_SAFE
+    };
+    lines.iter().filter(|l| !(repeated(l) && icon_sized(l))).cloned().collect()
 }
 
 /// Every letter-shape group that has real text: the scale it needs, its smallest text
 /// (real height), and the shape. `shape_scale` takes the most demanding.
 pub fn shape_groups(lines: &[Line]) -> Vec<(f64, SmallText, Shape)> {
-    let mut out = Vec::new();
     let all = lines.len();
-    let lines = &repeated_badges(lines);
+    let mut out = raw_groups(&repeated_badges(lines));
+    for g in &mut out {
+        g.1.all_lines = all;
+    }
+    out
+}
+
+fn raw_groups(lines: &[Line]) -> Vec<(f64, SmallText, Shape)> {
+    let mut out = Vec::new();
     for shape in [Shape::Text, Shape::Caps, Shape::Digits] {
         let group: Vec<Line> = lines
             .iter()
             .filter(|l| Shape::of(&l.words) == shape)
             .map(|l| Line { h: (l.h as f64 / shape.ocr_ratio(&l.words)) as f32, ..l.clone() })
             .collect();
-        let Some(mut small) = smallest_text(&group) else { continue };
-        small.all_lines = all;
+        let Some(small) = smallest_text(&group) else { continue };
         let need = (shape.safe_px() / small.h as f64).clamp(MIN_SCALE, 1.0);
         out.push((need, small, shape));
     }
@@ -528,6 +550,23 @@ mod tests {
         let mut rep: Vec<Line> = (0..8).map(|_| line(11.0, "SQL FILE TYPE")).collect();
         rep.push(line(30.0, "body text of the document here"));
         assert_eq!(repeated_badges(&rep).len(), 9);
+    }
+
+    #[test]
+    fn a_repeated_status_column_is_real_text_not_a_badge() {
+        // A small-font column ("VIEW" on 20 rows, 11 px box = 12.2 real, Caps) beside 30 px
+        // body text is the page's smallest text: it must set the scale, not be dropped.
+        let mut lines: Vec<Line> = (0..20).map(|_| line(11.0, "VIEW")).collect();
+        lines.extend((0..10).map(|_| line(30.0, "body text of the document here")));
+        let (s, small, _) = shape_scale(&lines).unwrap();
+        assert!((small.h - 11.0 / 0.9).abs() < 1e-3, "{}", small.h);
+        assert!((s - 7.0 * 0.9 / 11.0).abs() < 1e-6, "{s}");
+        // Same for a lowercase column, and badges that are the only text are kept.
+        let mut nulls: Vec<Line> = (0..20).map(|_| line(12.0, "null")).collect();
+        nulls.extend((0..10).map(|_| line(30.0, "body text of the document here")));
+        assert!(shape_scale(&nulls).unwrap().1.h < 20.0);
+        let only: Vec<Line> = (0..20).map(|_| line(8.0, "SQL")).collect();
+        assert_eq!(repeated_badges(&only).len(), 20, "nothing else to read: keep them");
     }
 
     #[test]
