@@ -285,7 +285,8 @@ pub fn repeated_badges(lines: &[Line]) -> Vec<Line> {
     let icon_sized = |l: &Line| {
         let shape = Shape::of(&l.words);
         let real = l.h as f64 / shape.ocr_ratio(&l.words);
-        real <= next * BADGE_MAX_VS_TEXT && real <= shape.safe_px() * BADGE_MAX_VS_SAFE
+        // `next` went through f32 in `SmallText::h`, so allow 0.1% for rounding at the edge.
+        real <= next * BADGE_MAX_VS_TEXT * 1.001 && real <= shape.safe_px() * BADGE_MAX_VS_SAFE
     };
     lines.iter().filter(|l| !(repeated(l) && icon_sized(l))).cloned().collect()
 }
@@ -567,6 +568,27 @@ mod tests {
         assert!(shape_scale(&nulls).unwrap().1.h < 20.0);
         let only: Vec<Line> = (0..20).map(|_| line(8.0, "SQL")).collect();
         assert_eq!(repeated_badges(&only).len(), 20, "nothing else to read: keep them");
+    }
+
+    #[test]
+    fn badge_rule_ignores_line_order_and_handles_two_words_and_the_size_edge() {
+        let body = || (0..10).map(|_| line(19.0, "BASE TABLE OBJECT_TYPE"));
+        let mut lines: Vec<Line> = (0..30).map(|_| line(11.0, "SQL")).collect();
+        lines.extend((0..6).map(|_| line(11.0, "SQM")));
+        lines.extend(body());
+        let a = repeated_badges(&lines).len();
+        lines.reverse();
+        assert_eq!(a, 10, "two badge words, both icon-sized, both dropped");
+        assert_eq!(repeated_badges(&lines).len(), a, "order must not matter");
+        // The 0.6 edge: same shape, badge exactly 0.6 of the other text is still a badge.
+        let mut edge: Vec<Line> = (0..5).map(|_| line(6.0, "SQL")).collect();
+        edge.extend((0..10).map(|_| line(10.0, "BASE TABLE OBJECT_TYPE")));
+        assert_eq!(repeated_badges(&edge).len(), 10, "exactly 0.6 counts as icon-sized");
+        // Case variants and trailing punctuation are different words, so they do not pool.
+        let mut mixed: Vec<Line> = (0..3).map(|_| line(11.0, "SQL")).collect();
+        mixed.extend((0..3).map(|_| line(11.0, "sql")));
+        mixed.extend((0..10).map(|_| line(19.0, "BASE TABLE OBJECT_TYPE")));
+        assert_eq!(repeated_badges(&mixed).len(), 16);
     }
 
     #[test]
