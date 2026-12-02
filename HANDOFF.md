@@ -98,10 +98,10 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   folder can race (no lock); stale pictures from an earlier run with a different tile count
   survive; tiles can overlap where no blank row allows a clean cut, so one changed pixel can
   count in two tiles; `--cursor` isn't stored in `set.toml`.
-- **Markdown for Phil** goes as a rendered tailnet link. `winshot-view` serves only
-  `docs/mockups`; to show him `docs/GUIDE.md` or `docs/DESIGN.md`, serve them (widen `--dir`
-  in `~/.config/systemd/user/winshot-view.service`, `daemon-reload`, restart) and open the link
-  first to confirm it renders.
+- **Markdown for Phil** goes as a rendered tailnet link. `winshot-docs.service` (`studio serve`,
+  port 8162) serves the repo folder, so `HANDOFF.md` is
+  `http://msi-wsl.tail6c27f6.ts.net:8162/HANDOFF.md` and the docs are under `/docs/`. Open the
+  link first to confirm it renders. `winshot-view` (8161) still serves only `docs/mockups`.
 
 ## Open (DESIGN §8)
 
