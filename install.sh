@@ -12,13 +12,17 @@ BUILT=$(wslpath -u "${WINSHOT_TARGET_DIR:-$LOCALAPPDATA_WIN\\winshot-build\\targ
 mkdir -p "$DEST" "$BIN"
 # A running hotkey keeps winshot.exe locked; stop it, copy, and start it again.
 HOTKEY_WAS_RUNNING=
-hotkey_note() { [[ -z "$HOTKEY_WAS_RUNNING" ]] || echo "the hotkey was stopped to update winshot.exe; start it again with: winshot hotkey (it comes back by itself at logon if --autostart on was set)"; }
+hotkey_note() { [[ -z "$HOTKEY_WAS_RUNNING" ]] || echo "the hotkey was stopped to update winshot.exe and could not be restarted with its old options; start it again the way you started it (winshot hotkey, or the app that manages it, such as Holster)"; }
 trap hotkey_note EXIT # also when a later step fails, so the user is never left with it silently off
 if [[ -x "$DEST/winshot.exe" ]] && [[ "$("$DEST/winshot.exe" hotkey --status 2>/dev/null | tr -d '\r')" == running ]]; then
   HOTKEY_WAS_RUNNING=1
   "$DEST/winshot.exe" hotkey --stop >/dev/null # waits until the process is gone and has released the exe
 fi
 cp "$BUILT" "$DEST/winshot.exe"
+if [[ -n "$HOTKEY_WAS_RUNNING" ]] && "$DEST/winshot.exe" hotkey --resume; then
+  echo "the hotkey was restarted with the options it had"
+  HOTKEY_WAS_RUNNING=
+fi
 if [[ -e "$BIN/winshot" ]] && ! grep -q 'WSL front-end for winshot.exe' "$BIN/winshot"; then
   cp "$BIN/winshot" "$BIN/winshot.v0.bak"
   echo "backed up the previous $BIN/winshot to $BIN/winshot.v0.bak"

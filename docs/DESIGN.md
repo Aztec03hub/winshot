@@ -631,8 +631,11 @@ line (each argument quoted for `CommandLineToArgvW`, a trailing backslash double
 folder and prune options persist; the key and folder are validated before anything is written,
 and `--dir` is stored absolute (the shim translates WSL paths for it). `--stop` waits until the
 window is gone, because a restart or an install right after must not race the exiting process.
-`install.sh` stops a running hotkey before copying the exe (it is locked while it runs) and says
-to start it again. **Pruning** (`--prune-days`, at least 1) only deletes files whose names carry
+The daemon remembers its own options in `hotkey-last.txt` (next to the log, one argument per
+line, written once the key is registered, never deleted). `install.sh` stops a running hotkey
+before copying the exe (it is locked while it runs) and restarts it with `hotkey --resume`, which
+re-reads those options, so a reinstall changes nothing about key, folder, flash or sound,
+whoever started it; if that fails it says to start it again. **Pruning** (`--prune-days`, at least 1) only deletes files whose names carry
 winshot's full stamp (`2026-10-09_10_48_16_417`, then `-title`, `~n` or nothing, then `.png`),
 after each press and at start; a `2024-trip.png` in the same folder is never touched, and
 nothing is deleted unless asked.

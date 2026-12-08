@@ -67,6 +67,9 @@ pub struct HotkeyArgs {
     /// run the hotkey in this process instead of detaching (what the detached copy runs)
     #[arg(long, hide = true)]
     foreground: bool,
+    /// start the hotkey with the options its last run had (what install.sh uses after an update)
+    #[arg(long, hide = true, conflicts_with_all = ["stop", "status", "log", "autostart", "foreground"])]
+    resume: bool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -76,7 +79,8 @@ enum Toggle {
 }
 
 impl HotkeyArgs {
-    /// The options a detached or autostarted copy needs to behave like this one.
+    /// The options a detached or autostarted copy needs to behave like this one. A new start
+    /// option must be added here, or a reinstall (`--resume`) and autostart lose it.
     fn passthrough(&self) -> Vec<String> {
         let mut a = vec!["hotkey".to_string(), "--key".into(), self.key.clone()];
         if self.dir.is_some() {
@@ -161,6 +165,19 @@ pub fn run(a: HotkeyArgs) -> Result<()> {
             println!("{l}");
         }
         return Ok(());
+    }
+    if a.resume {
+        let p = last_args_path();
+        let args = decode_args(&std::fs::read_to_string(&p).unwrap_or_default());
+        if args.is_empty() {
+            bail!("no remembered hotkey options ({}); start it with: winshot hotkey", p.display());
+        }
+        let cli = <crate::Cli as clap::Parser>::try_parse_from(std::iter::once("winshot".to_string()).chain(args))
+            .map_err(|e| anyhow::anyhow!("no remembered hotkey options ({}); start it with: winshot hotkey ({e})", p.display()))?;
+        let Some(crate::Cmd::Hotkey(parsed)) = cli.cmd else {
+            bail!("no remembered hotkey options ({}); start it with: winshot hotkey (the file holds another command)", p.display());
+        };
+        return run(parsed);
     }
     // Removing the autostart entry needs no valid key or folder (a layout change must not trap it there).
     if let Some(Toggle::Off) = a.autostart {
@@ -291,6 +308,11 @@ fn daemon_inner(a: &HotkeyArgs) -> Result<()> {
             bail!("cannot register {}: {e} (another program already owns that combination; pick another with --key)", a.key);
         }
         log(&format!("hotkey {} registered; saving to {}", a.key, dir.display()));
+        // Remembered for `--resume`: install.sh restarts a hotkey it had to stop with these options.
+        let last = last_args_path();
+        if let Err(e) = std::fs::write(&last, encode_args(&a.passthrough())) {
+            log(&format!("could not save the options to {}: {e}", last.display()));
+        }
         let _rdp = if a.no_rdp_hook { None } else { Some(rdp::start(hwnd, mods, vk)) };
         if let Some(n) = a.prune_days {
             prune(&dir, n);
@@ -971,6 +993,19 @@ fn log_path() -> PathBuf {
     PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join("winshot").join("hotkey.log")
 }
 
+/// Where the running daemon remembers its options; never deleted, install.sh reads it after `--stop`.
+fn last_args_path() -> PathBuf {
+    log_path().with_file_name("hotkey-last.txt")
+}
+
+fn encode_args(args: &[String]) -> String {
+    args.join("\n")
+}
+
+fn decode_args(text: &str) -> Vec<String> {
+    text.split('\n').map(|s| s.strip_suffix('\r').unwrap_or(s)).filter(|s| !s.is_empty()).map(String::from).collect()
+}
+
 fn log(msg: &str) {
     let p = log_path();
     let _ = std::fs::create_dir_all(p.parent().unwrap());
@@ -1007,6 +1042,25 @@ mod tests {
         assert!(parse_key("ctrl+").is_err(), "no key");
         assert!(parse_key("ctrl+a+b").is_err(), "two keys");
         assert!(parse_key("ctrl+\u{1F600}").is_err(), "outside the basic plane");
+    }
+
+    fn remembered() -> Vec<String> {
+        ["hotkey", "--key", "ctrl+`", "--dir", "C:\\Users\\some one\\Pictures\\win shot", "--prune-days", "30", "--no-flash", "--no-sound"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn remembered_args_round_trip() {
+        let a = remembered();
+        assert_eq!(decode_args(&encode_args(&a)), a);
+        assert_eq!(decode_args(&format!("{}\r\n", a.join("\r\n"))), a, "CRLF line ends and a trailing newline");
+        assert!(decode_args("").is_empty());
+    }
+
+    #[test]
+    fn remembered_args_parse_back_to_the_same_options() {
+        let cli = <crate::Cli as clap::Parser>::try_parse_from(std::iter::once("winshot".to_string()).chain(remembered())).unwrap();
+        let Some(crate::Cmd::Hotkey(h)) = cli.cmd else { panic!("not the hotkey command") };
+        assert_eq!(h.passthrough(), remembered());
     }
 
     #[test]

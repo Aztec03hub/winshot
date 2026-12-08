@@ -66,7 +66,7 @@ So this rig **is** mixed-DPI, the hard case, and it is handled. The regression o
 | downscale-not-smaller warning | done: a `--scale`/`--fit` result no smaller than full resolution warns |
 | exact token counts | done: `ceil(w/28) x ceil(h/28)` and the API's resize rule, unit-tested against the docs; `-v` prints them |
 | token savings | done: token-cap-aware tiles, margin trim, patch alignment, lean default (`--max-detail` opts out) |
-| `winshot hotkey` (global key: focused display -> file + clipboard) | done 2026-10-09 (DESIGN 6b): detached daemon, autostart, prune, `--log`, `scripts/check-hotkey.py`, eight review rounds fixed; works in a live `mstsc` window via a short-lived keyboard hook on its own thread (the client's own hook otherwise swallows the key); each quick press gets its own frame, saving runs on a bounded worker; **the final pushed version was tried live by Phil in his RDP session (several presses and a hold) and worked as expected**; other remote clients untested |
+| `winshot hotkey` (global key: focused display -> file + clipboard) | done 2026-10-09 (DESIGN 6b): detached daemon, autostart, prune, `--log`, `scripts/check-hotkey.py`, eight review rounds fixed; works in a live `mstsc` window via a short-lived keyboard hook on its own thread (the client's own hook otherwise swallows the key); each quick press gets its own frame, saving runs on a bounded worker; **the final pushed version was tried live by Phil in his RDP session (several presses and a hold) and worked as expected**; other remote clients untested; a reinstall restarts a running hotkey with the options it had (`hotkey-last.txt`, `hotkey --resume`; unverified live until the next install) |
 | API confirmation | **done 2026-09-23**: `count_tokens` matched winshot on every image (patches + 3); Claude legibility measured (estimated $0.40; usage not logged) |
 
 | `winshot diff`, `before`, `after` (prove what a click changed) | done 2026-11-16, ASK-1020 ruled A, pushed as `d0dfc6d` (ASK-1042): pixelmatch 8.0.0 port with the compare.ts 16 px clustering, parity-tested against node on committed fixtures; `before`/`after` keep one target and one set of tile cuts in `%LOCALAPPDATA%\winshot\diffs\<name>\set.toml`; seven fresh review rounds; docs in README, `skill/winshot/SKILL.md`, `docs/GUIDE.md`, DESIGN 6c |
@@ -125,7 +125,7 @@ older `ZNTHROPIC_API_KEY` line is a revoked key (401).
 ## Verify
 
 ```bash
-./build.sh test                        # 85 unit tests (diff parity, before/after, hotkey, sizing)
+./build.sh test                        # 87 unit tests (diff parity, before/after, hotkey, sizing)
 python3 scripts/check-legibility.py    # OCR sweep, mixed sizes, tall page
 python3 scripts/check-fx.py            # flash on screen and not in the shot; sound plays (you will see and hear it)
 python3 scripts/check-hotkey.py        # hotkey press -> files + clipboard (pixels compared); stop your own hotkey first (`winshot hotkey --stop`); --inject sends real keys

@@ -91,9 +91,10 @@ Needs the Windows Rust toolchain (msvc) and VS Build Tools.
 ```bash
 cd ~/claude_projects/winshot
 ./build.sh test         # unit tests (run on Windows)
-./install.sh            # build; stops a running hotkey; copies exe, shim, skill; lists displays
-winshot hotkey          # install.sh does not restart the hotkey; start it again
+./install.sh            # build; stops a running hotkey and restarts it with the same options; copies exe, shim, skill; lists displays
 ```
+
+If the restart fails, install.sh says so; start the hotkey again with `winshot hotkey`.
 
 Update = run `install.sh` again. Uninstall (not scripted; verify each path first):
 
@@ -120,7 +121,7 @@ and writes only the paths above.
 | `cannot register ctrl+...` | another program owns the combination; pick `--key` |
 | hotkey does nothing in a remote window | read `winshot hotkey --log`: is the hook installed, how many key events did it see? Elevated remote windows are not covered |
 | `UtilAcceptVsock ... accept4 failed 110` | WSL to Windows interop timeout when the machine is loaded; retry |
-| install.sh cannot overwrite the exe | the hotkey is running; install.sh stops it, or `winshot hotkey --stop` |
+| install.sh cannot overwrite the exe | the hotkey is running; install.sh stops it and restarts it with the same options, or `winshot hotkey --stop` |
 | `the window "..." (0x...) is gone (see `winshot list windows`); run `winshot before` again to start a new set` | the target closed; start a new set |
 | `the after frame is WxH but the before frame was WxH: the window was resized or moved to another display. The saved cuts no longer fit; run `winshot before --name N` again` | size changed since `before`; rerun `before` |
 | `no set in DIR (run `winshot before --name ...` first)` | no set by that name; run `before` |

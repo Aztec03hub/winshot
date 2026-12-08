@@ -306,8 +306,9 @@ python3 scripts/claude-legibility.py --dry-run   # Claude's own threshold; a rea
 ```
 
 `install.sh` backs up an existing v0 `~/.local/bin/winshot` to `winshot.v0.bak`. A running
-hotkey keeps `winshot.exe` locked, so the script stops it before copying and tells you to
-start it again (it comes back by itself at logon if `--autostart on` was set).
+hotkey keeps `winshot.exe` locked, so the script stops it before copying and restarts it with
+the options it had (key, folder, flash, sound). Only if that fails does it tell you to start it
+again yourself.
 
 The shim translates absolute WSL paths (`-o`, `--from`) to Windows paths and maps the
 printed result back. Relative paths need no help: a Windows process launched from WSL
