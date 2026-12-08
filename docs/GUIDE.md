@@ -94,7 +94,7 @@ cd ~/claude_projects/winshot
 ./install.sh            # build; stops a running hotkey and restarts it with the same options; copies exe, shim, skill; lists displays
 ```
 
-If the restart fails, install.sh says so; start the hotkey again with `winshot hotkey`.
+If the restart fails, install.sh says why; start the hotkey again the way you started it (from the app that manages it, such as Holster, or `winshot hotkey` with your options). A bare `winshot hotkey` brings the flash and the sound back.
 
 Update = run `install.sh` again. Uninstall (not scripted; verify each path first):
 

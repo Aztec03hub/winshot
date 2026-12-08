@@ -12,7 +12,7 @@ BUILT=$(wslpath -u "${WINSHOT_TARGET_DIR:-$LOCALAPPDATA_WIN\\winshot-build\\targ
 mkdir -p "$DEST" "$BIN"
 # A running hotkey keeps winshot.exe locked; stop it, copy, and start it again.
 HOTKEY_WAS_RUNNING=
-hotkey_note() { [[ -z "$HOTKEY_WAS_RUNNING" ]] || echo "the hotkey was stopped to update winshot.exe and could not be restarted with its old options; start it again the way you started it (winshot hotkey, or the app that manages it, such as Holster)"; }
+hotkey_note() { [[ -z "$HOTKEY_WAS_RUNNING" ]] || echo "the hotkey was stopped to update winshot.exe and could not be restarted with its old options; start it again the way you started it (from the app that manages it, such as Holster, or winshot hotkey with your options)"; }
 trap hotkey_note EXIT # also when a later step fails, so the user is never left with it silently off
 if [[ -x "$DEST/winshot.exe" ]] && [[ "$("$DEST/winshot.exe" hotkey --status 2>/dev/null | tr -d '\r')" == running ]]; then
   HOTKEY_WAS_RUNNING=1

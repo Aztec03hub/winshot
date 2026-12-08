@@ -634,13 +634,20 @@ window is gone, because a restart or an install right after must not race the ex
 The daemon remembers its own options in `hotkey-last.txt` (next to the log, one argument per
 line, written once the key is registered, never deleted). `install.sh` stops a running hotkey
 before copying the exe (it is locked while it runs) and restarts it with `hotkey --resume`, which
-re-reads those options, so a reinstall changes nothing about key, folder, flash or sound,
-whoever started it; if that fails it says to start it again. **Pruning** (`--prune-days`, at least 1) only deletes files whose names carry
+re-reads those options (`remembered_args` in `src/hotkey.rs` is the one place that turns the
+file's text into options, and it refuses anything but a plain start), so a reinstall changes
+nothing about key, folder, prune days, flash, sound or the remote-desktop hook option, whoever
+started it; if that fails it says why and tells the user to start it the way they started it
+(never a bare `winshot hotkey`, which would bring flash and sound back). The first reinstall over
+a hotkey started by a build from before 2026-12-08 can't restore (that build remembered nothing)
+and prints the note once. Limits, left as they are: if another program starts a hotkey between
+the stop and the resume, the installer reports success for a hotkey it didn't start, and
+`--resume` ignores start options typed next to it. **Pruning** (`--prune-days`, at least 1) only deletes files whose names carry
 winshot's full stamp (`2026-10-09_10_48_16_417`, then `-title`, `~n` or nothing, then `.png`),
 after each press and at start; a `2024-trip.png` in the same folder is never touched, and
 nothing is deleted unless asked.
 
-**Tests.** 32 unit tests in all (9 in the hotkey module) cover everything pure there (key parsing, title sanitising, name building
+**Tests.** 90 unit tests in all (17 in the hotkey module) cover everything pure there (key parsing, title sanitising, name building
 and same-millisecond collisions, the stamp test and decoys for pruning, argument quoting, the DIB
 and file-list layouts). `scripts/check-hotkey.py` runs the rest on the real desktop: start,
 a second start, one press (file name; clipboard text and file list equal the file's path; the

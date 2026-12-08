@@ -307,8 +307,10 @@ python3 scripts/claude-legibility.py --dry-run   # Claude's own threshold; a rea
 
 `install.sh` backs up an existing v0 `~/.local/bin/winshot` to `winshot.v0.bak`. A running
 hotkey keeps `winshot.exe` locked, so the script stops it before copying and restarts it with
-the options it had (key, folder, flash, sound). Only if that fails does it tell you to start it
-again yourself.
+the options it had (key, folder, prune days, flash, sound and the remote-desktop hook option).
+Only if that fails does it tell you to start it again yourself, the way you started it. The
+first reinstall over a hotkey started by a build from before 2026-12-08 can't restore (that
+build remembered nothing) and prints that note once.
 
 The shim translates absolute WSL paths (`-o`, `--from`) to Windows paths and maps the
 printed result back. Relative paths need no help: a Windows process launched from WSL

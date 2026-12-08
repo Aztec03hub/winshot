@@ -168,15 +168,8 @@ pub fn run(a: HotkeyArgs) -> Result<()> {
     }
     if a.resume {
         let p = last_args_path();
-        let args = decode_args(&std::fs::read_to_string(&p).unwrap_or_default());
-        if args.is_empty() {
-            bail!("no remembered hotkey options ({}); start it with: winshot hotkey", p.display());
-        }
-        let cli = <crate::Cli as clap::Parser>::try_parse_from(std::iter::once("winshot".to_string()).chain(args))
-            .map_err(|e| anyhow::anyhow!("no remembered hotkey options ({}); start it with: winshot hotkey ({e})", p.display()))?;
-        let Some(crate::Cmd::Hotkey(parsed)) = cli.cmd else {
-            bail!("no remembered hotkey options ({}); start it with: winshot hotkey (the file holds another command)", p.display());
-        };
+        let parsed = remembered_args(&std::fs::read_to_string(&p).unwrap_or_default())
+            .map_err(|e| anyhow::anyhow!("the hotkey's last options can't be restored ({}): {e}", p.display()))?;
         return run(parsed);
     }
     // Removing the autostart entry needs no valid key or folder (a layout change must not trap it there).
@@ -310,7 +303,7 @@ fn daemon_inner(a: &HotkeyArgs) -> Result<()> {
         log(&format!("hotkey {} registered; saving to {}", a.key, dir.display()));
         // Remembered for `--resume`: install.sh restarts a hotkey it had to stop with these options.
         let last = last_args_path();
-        if let Err(e) = std::fs::write(&last, encode_args(&a.passthrough())) {
+        if let Err(e) = remember(&a.passthrough(), &last) {
             log(&format!("could not save the options to {}: {e}", last.display()));
         }
         let _rdp = if a.no_rdp_hook { None } else { Some(rdp::start(hwnd, mods, vk)) };
@@ -1006,6 +999,28 @@ fn decode_args(text: &str) -> Vec<String> {
     text.split('\n').map(|s| s.strip_suffix('\r').unwrap_or(s)).filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
+/// What the daemon writes for `--resume` to read back.
+fn remember(args: &[String], path: &Path) -> std::io::Result<()> {
+    std::fs::write(path, encode_args(args))
+}
+
+/// The whole "remembered file text -> options" step of `--resume`: the text must hold a plain
+/// start of the hotkey command and nothing else.
+fn remembered_args(text: &str) -> Result<HotkeyArgs> {
+    let args = decode_args(text);
+    if args.is_empty() {
+        bail!("no options were remembered");
+    }
+    let cli = <crate::Cli as clap::Parser>::try_parse_from(std::iter::once("winshot".to_string()).chain(args)).map_err(|e| anyhow::anyhow!("the remembered options can't be read: {}", e.to_string().lines().next().unwrap_or_default()))?; // first line only: clap's usage text says "winshot hotkey ..."
+    let Some(crate::Cmd::Hotkey(h)) = cli.cmd else {
+        bail!("the remembered options are for another command");
+    };
+    if h.resume || h.foreground || h.stop || h.status || h.log || h.autostart.is_some() {
+        bail!("the remembered options aren't a plain start");
+    }
+    Ok(h)
+}
+
 fn log(msg: &str) {
     let p = log_path();
     let _ = std::fs::create_dir_all(p.parent().unwrap());
@@ -1045,7 +1060,46 @@ mod tests {
     }
 
     fn remembered() -> Vec<String> {
-        ["hotkey", "--key", "ctrl+`", "--dir", "C:\\Users\\some one\\Pictures\\win shot", "--prune-days", "30", "--no-flash", "--no-sound"].map(String::from).to_vec()
+        ["hotkey", "--key", "ctrl+`", "--dir", "C:\\Users\\some one\\Pictures\\win shot", "--prune-days", "30", "--no-flash", "--no-sound", "--no-rdp-hook"].map(String::from).to_vec()
+    }
+
+    fn with(extra: &[&str]) -> String {
+        let mut a = remembered();
+        a.extend(extra.iter().map(|s| s.to_string()));
+        encode_args(&a)
+    }
+
+    #[test]
+    fn remembered_args_gives_back_every_start_option() {
+        assert_eq!(remembered_args(&encode_args(&remembered())).unwrap().passthrough(), remembered());
+    }
+
+    #[test]
+    fn remembered_args_refuses_anything_but_a_plain_start() {
+        let bad = [
+            String::new(),
+            with(&["--resume"]),
+            with(&["--foreground"]),
+            "hotkey\n--stop".into(),
+            "hotkey\n--status".into(),
+            "hotkey\n--log".into(),
+            "hotkey\n--autostart\non".into(),
+            "list\ndisplays".into(),
+            "hotkey\n--no-such-flag".into(),
+        ];
+        for text in &bad {
+            let e = remembered_args(text).err().unwrap_or_else(|| panic!("accepted {text:?}")).to_string();
+            assert!(!e.contains("winshot hotkey"), "{text:?} -> {e}");
+        }
+    }
+
+    #[test]
+    fn the_daemon_write_reads_back() {
+        let p = std::env::temp_dir().join("winshot-remember-test.txt");
+        remember(&remembered(), &p).unwrap();
+        let got = remembered_args(&std::fs::read_to_string(&p).unwrap()).unwrap().passthrough();
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(got, remembered());
     }
 
     #[test]
