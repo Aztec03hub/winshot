@@ -324,7 +324,8 @@ long one: an 1800x11846 retina page fit to 2000 px is x0.169, and its smallest t
    engine's 10000 px maximum) and find the smallest text size (§5, same rule).
 2. Group the lines by **letter shape** (lowercase text / CAPS / digits), estimate each
    group's smallest real line height from its OCR boxes (§5d: a box only spans the
-   letters it contains), and scale so every group stays at or above the height Claude was
+   letters it contains; stretched caps and digit lines are measured on the pixels
+   instead), and scale so every group stays at or above the height Claude was
    measured to read for that shape: **text 9 px, caps 7 px, digits 6 px**. The most
    demanding group sets the scale. OCR is the ruler here, not the judge: it needs ~10 px,
    so letting it verify would push every scale back up to its own limit. With too little
@@ -462,7 +463,38 @@ an underscore sits about 2 rows under the baseline, so the box is only 1.125-1.1
 capitals' ink height (measured on the pixels of 5 such words in a 3840x2400 frame: box 18-19
 px over 15-16 ink rows; a parenthesised word measured 25 over 17 = 1.47, so brackets keep
 1.45). Those lines use 1.2; an underscore together with Q, J, a bracket, comma or accent still
-gets 1.45, and digit lines are unchanged (no measurement). Quote marks and
+gets 1.45, and digit lines are unchanged (no measurement).
+
+**Measured on the pixels (`calibrate::ink_height`).** A guessed ratio is the wrong tool for
+the lines that stretch: on a real 3840x2400 frame their boxes are 1.11-1.24 of the capital
+height, never near 1.45, and a 1.45 guess put capitals on the edge of the one-image limit
+(a screen fits one image at text-safe x0.548 or less, so every caps line must read 12.8 px
+or more), where one pixel of box jitter split the screen in two. So a Caps or Digits line
+that today gets 1.45 or 1.2 and holds at least 6 letters or digits is measured: take the
+OCR box, use the per-channel median colour as the background, call a pixel ink when it is
+more than 0.3 of the strongest difference from it (no contrast under 24: not measured), and
+count ink per row. A row is body ink when it holds at least 0.65 of the median non-empty
+row, and the longest run of body rows is the capitals' own height, because a comma, quote,
+bracket, underscore or Q tail adds only a few thin rows.
+
+| line kind | OCR box | capital ink rows | box / ink | old estimate | ink / 0.90 |
+|---|---|---|---|---|---|
+| caps with underscore, icon glyph before it | 19 | 16 | 1.19 | 13.1 | 17.8 |
+| caps code line ending in `;` | 21 | 17 | 1.24 | 14.5 | 18.9 |
+| caps list with commas, 77 chars | 21 | 17 | 1.24 | 14.5 | 18.9 |
+| caps word with Q | 20 | 18 | 1.11 | 13.8 | 20.0 |
+| digits with slashes | 19 | 17 | 1.12 | 13.1 | 17.0 |
+| plain caps (no stretching mark) | 17-19 | 17-18 | 1.00-1.06 | box / 0.90 | same |
+
+The line's real height is then ink / 0.90 (digits: ink / 1.0), clamped between the old
+estimate (box / 1.45 or 1.2) and what the same box would get as plain capitals, so a bad
+measurement can't push it below today's value or above the plain-caps value. 1.45 and 1.2
+stay as the lower bound and as the estimate for lines too short to measure. `--dump-text`
+shows `[ink N]` on each measured line. Unmeasured: this is one frame, one UI font family
+and the dark and light themes of one app, and no Claude read-back run was done on the
+scales it now gives.
+
+Quote marks and
 `t`, `i` reach above x-height and count as tall. A review of the first version found four
 ways it could err the other way (a group ratio taken from the wrong lines, quotes treated as
 x-height, `j` treated as tall-only, caps with brackets); all four are fixed and unit-tested. Without this, "added removed" (17 px box, 22 px
