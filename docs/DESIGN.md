@@ -463,7 +463,8 @@ an underscore sits about 2 rows under the baseline, so the box is only 1.125-1.1
 capitals' ink height (measured on the pixels of 5 such words in a 3840x2400 frame: box 18-19
 px over 15-16 ink rows; a parenthesised word measured 25 over 17 = 1.47, so brackets keep
 1.45). Those lines use 1.2; an underscore together with Q, J, a bracket, comma or accent still
-gets 1.45, and digit lines are unchanged (no measurement).
+gets 1.45. Digit lines with a slash or a similar mark get 1.45 too; when they hold 6 or
+more digits they are measured on the pixels (below).
 
 **Measured on the pixels (`calibrate::ink_height`).** A guessed ratio is the wrong tool for
 the lines that stretch: on a real 3840x2400 frame their boxes are 1.11-1.24 of the capital
@@ -486,18 +487,22 @@ bracket, underscore or Q tail adds only a few thin rows.
 | digits with slashes | 19 | 17 | 1.12 | 13.1 | 17.0 |
 | plain caps (no stretching mark) | 17-19 | 17-18 | 1.00-1.06 | box / 0.90 | same |
 
-Three guards refuse a measurement that can't be the capitals: it is dropped when the body
-run covers every ink row (a measured line always has a mark sticking out past the
-capitals), and when more than half of the rect's pixels are ink. In review, a selection
-highlight, an inverted word or a cell fill made the whole rect read as capitals, 1.5x too
-tall, which is the dangerous direction. The third guard is the clamp below.
+Three rules refuse a measurement that can't be the capitals. A horizontal run of ink longer
+than the rect is tall counts for nothing: the widest stroke of a capital or digit is its bar,
+which is narrower than the letter, which is narrower than the line is tall, so anything wider
+is a highlight, fill, underline, border or gradient. The reading is dropped when the body run
+covers every ink row (a measured line always has a mark sticking out past the capitals). And
+a reading above box / (plain ratio x 1.10) is distrusted, not capped: a stretched line's box
+is at least 1.10x its capitals (measured 1.11 to 1.24), so such a reading measured something
+else and the line falls back to its box estimate. In review, a selection highlight, an
+inverted word or a cell fill made the whole rect read as capitals, up to 1.5x too tall,
+which is the dangerous direction.
 
-The line's real height is then ink / 0.90 (digits: ink / 1.0), clamped between the old
-estimate (box / 1.45 or 1.2) and box / (plain ratio x 1.10): a stretched line's box is at
-least 1.10x its capitals (measured 1.11 to 1.24), so a bad measurement can't push it below
-today's value or above that bound. Known and accepted: an underscore or underline that
-touches the baseline joins the body (measured 18 for 16 px capitals in a probe); the 1.10
-bound limits that to box / 1.10. 1.45 and 1.2
+The line's real height is then ink / 0.90 (digits: ink / 1.0), never below the old estimate
+(box / 1.45 or 1.2). The worst case left: a wrong reading that lands inside the bound can
+be up to (box / 1.10) / the true capitals; the bracketed word measured above (box over
+capitals 1.47) would allow 1.34x. None of the frames built in review reached a wrong reading
+inside the bound. 1.45 and 1.2
 stay as the lower bound and as the estimate for lines too short to measure. `--dump-text`
 shows `[ink N]` on each measured line. Unmeasured: this is one frame, one UI font family
 and the dark and light themes of one app, and no Claude read-back run was done on the

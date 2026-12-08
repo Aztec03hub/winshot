@@ -186,14 +186,22 @@ impl Line {
 
     /// The line's estimated rendered height in its shape's threshold units: its box over
     /// the largest ratio that could apply, or, when the ink was measured on a stretched
-    /// Caps/Digits line, the ink over the plain ratio, never below the box estimate and
-    /// never above box / (plain ratio * `INK_MIN_STRETCH`).
+    /// Caps/Digits line, the ink over the plain ratio, never below the box estimate. A
+    /// reading above box / (plain ratio * `INK_MIN_STRETCH`) is distrusted, not capped: a
+    /// stretched line's capitals can't be within 10% of its box, so it measured something else.
     pub fn real(&self) -> f64 {
         let shape = Shape::of(&self.words);
         let ratio = shape.ocr_ratio(&self.words);
         let boxed = self.h as f64 / ratio;
         match (self.ink, shape.plain_ratio()) {
-            (Some(ink), Some(plain)) if ratio > plain => (ink as f64 / plain).clamp(boxed, self.h as f64 / (plain * INK_MIN_STRETCH)),
+            (Some(ink), Some(plain)) if ratio > plain => {
+                let read = ink as f64 / plain;
+                if read > self.h as f64 / (plain * INK_MIN_STRETCH) {
+                    boxed
+                } else {
+                    read.max(boxed)
+                }
+            }
             _ => boxed,
         }
     }
@@ -208,8 +216,6 @@ const INK_PIXEL: f32 = 0.3;
 const INK_BODY_ROW: f32 = 0.65;
 /// A line needs at least this many letters/digits to be measured: a row profile of one or two glyphs is noise.
 const INK_MIN_CHARS: usize = 6;
-/// More than this fraction of the rect's pixels being ink means a fill, not text.
-const INK_MAX_COVER: f32 = 0.5;
 /// A stretched line's box is at least this many times its capitals (measured 1.11 to 1.24), so capitals are never taller than box / (plain * this).
 const INK_MIN_STRETCH: f64 = 1.10;
 
@@ -248,11 +254,26 @@ fn ink_height(f: &Frame, rect: (f32, f32, f32, f32)) -> Option<f32> {
         return None;
     }
     let cut = INK_PIXEL * dmax as f32;
-    let rows: Vec<usize> = (y0..y1).map(|cy| (x0..x1).filter(|&cx| diff(cx, cy) as f32 > cut).count()).collect();
-    // Text strokes cover well under half of their box; more than half is a fill or highlight.
-    if rows.iter().sum::<usize>() as f32 > INK_MAX_COVER * ((x1 - x0) * (y1 - y0)) as f32 {
-        return None;
-    }
+    // The widest stroke of a capital or digit is its bar, narrower than the letter, which is
+    // narrower than the line is tall; a horizontal run of ink longer than the rect's height
+    // is a highlight, fill, underline, border or gradient, and counts for nothing.
+    let max_run = (y1 - y0) as usize;
+    let rows: Vec<usize> = (y0..y1)
+        .map(|cy| {
+            let (mut total, mut run) = (0, 0);
+            for cx in x0..=x1 {
+                if cx < x1 && diff(cx, cy) as f32 > cut {
+                    run += 1;
+                } else {
+                    if run <= max_run {
+                        total += run;
+                    }
+                    run = 0;
+                }
+            }
+            total
+        })
+        .collect();
     let mut nz: Vec<usize> = rows.iter().copied().filter(|&n| n > 0).collect();
     if nz.is_empty() {
         return None;
@@ -276,6 +297,11 @@ fn needs_ink(words: &[String]) -> bool {
     let shape = Shape::of(words);
     let chars = words.iter().flat_map(|w| w.chars()).filter(|c| c.is_alphanumeric()).count();
     shape.plain_ratio().is_some_and(|plain| shape.ocr_ratio(words) > plain) && chars >= INK_MIN_CHARS
+}
+
+/// `ink_height` of a line's rect, only for lines that `needs_ink`.
+fn measured_ink(f: &Frame, words: &[String], rect: (f32, f32, f32, f32)) -> Option<f32> {
+    needs_ink(words).then(|| ink_height(f, rect)).flatten()
 }
 
 /// The smallest text size with real content.
@@ -583,7 +609,7 @@ fn ocr_band(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
         }
         if !words.is_empty() {
             let rect = (x0, y0, x1 - x0, y1 - y0);
-            let ink = if needs_ink(&words) { ink_height(f, rect) } else { None };
+            let ink = measured_ink(f, &words, rect);
             out.push(Line { h, words, rect, wr, ink });
         }
     }
@@ -1065,7 +1091,7 @@ mod tests {
             }
             f
         };
-        assert_eq!(ink_height(&with((0, 0, 40, 24), [255, 230, 0]), whole), None, "highlight over a third of the width");
+        assert_eq!(ink_height(&with((0, 0, 40, 24), [255, 230, 0]), whole), None, "highlight over a third of the width (thick letters: the colour shifts the median background)");
         assert_eq!(ink_height(&with((0, 0, 72, 24), [60, 120, 255]), whole), None, "fill band over 60% of the width");
         // Inverted word: a dark block with its letters knocked out in the background colour.
         let mut inv = with((28, 0, 44, 24), [20, 20, 20]);
@@ -1077,7 +1103,58 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ink_height(&inv, whole), None, "an inverted word, full height");
+        assert_eq!(ink_height(&inv, whole), Some(16.0), "an inverted word, full height");
+    }
+
+    /// Thin capitals (2 px stems, 14 apart, rows 4..20) and a comma to row 24, in a 24 row rect.
+    fn thin_letters() -> Vec<(u32, u32, u32, u32)> {
+        let mut r = vec![(110, 20, 2, 4)];
+        r.extend((0..8).map(|i| (4 + 14 * i, 4, 2, 16)));
+        r
+    }
+
+    #[test]
+    fn wide_ink_is_not_a_letter() {
+        let whole = (0.0, 0.0, 120.0, 24.0);
+        // Review 2: a highlight over ~40% of the width, rows 2..22, behind the letters.
+        let mut r = vec![(0, 2, 48, 20)];
+        r.extend(thin_letters());
+        let mut f = glyph_frame(120, 24, [255; 3], [20; 3], &r);
+        for y in 2..22 {
+            for x in 0..48 {
+                let i = (y * 120 + x) as usize * 3;
+                if f.rgb[i] == 255 {
+                    f.rgb[i..i + 3].copy_from_slice(&[255, 230, 0]);
+                }
+            }
+        }
+        // Only the highlight's runs are wider than the rect is tall; the letters on it join its run.
+        assert_eq!(ink_height(&f, whole), Some(16.0), "highlight band");
+        // A full-width 2 px underline touching the baseline.
+        let mut r = thin_letters();
+        r.push((0, 20, 120, 2));
+        assert_eq!(ink_height(&glyph_frame(120, 24, [255; 3], [20; 3], &r), whole), Some(16.0), "underline");
+        // A vertical gradient (4 levels per row) behind the letters.
+        let mut g = glyph_frame(120, 24, [255; 3], [20; 3], &thin_letters());
+        for y in 0..24u32 {
+            for x in 0..120u32 {
+                let i = (y * 120 + x) as usize * 3;
+                if g.rgb[i] == 255 {
+                    g.rgb[i..i + 3].copy_from_slice(&[(255 - 4 * y) as u8; 3]);
+                }
+            }
+        }
+        assert!(ink_height(&g, whole).is_none_or(|h| h <= 16.0), "gradient: {:?}", ink_height(&g, whole));
+    }
+
+    #[test]
+    fn measured_ink_skips_short_words() {
+        let f = glyph_frame(120, 24, [255; 3], [20; 3], &thin_letters());
+        let rect = (0.0, 0.0, 120.0, 24.0);
+        assert_eq!(ink_height(&f, rect), Some(16.0));
+        let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(measured_ink(&f, &w("A,B"), rect), None);
+        assert_eq!(measured_ink(&f, &w("ORDER_TOTAL,"), rect), Some(16.0));
     }
 
     #[test]
@@ -1095,9 +1172,9 @@ mod tests {
         l.ink = Some(17.0);
         assert!((l.real() - 17.0 / 0.9).abs() < 1e-9);
         l.ink = Some(40.0);
-        assert!((l.real() - 21.0 / (0.9 * 1.10)).abs() < 1e-9, "garbage high clamps to box / (0.90 * 1.10)");
+        assert!((l.real() - 21.0 / 1.45).abs() < 1e-9, "garbage high is distrusted: the box estimate");
         l.ink = Some(20.0);
-        assert!((l.real() - 21.0 / (0.9 * 1.10)).abs() < 1e-9, "an ink too close to the box clamps too");
+        assert!((l.real() - 21.0 / 1.45).abs() < 1e-9, "20 / 0.90 is over 21 / (0.90 * 1.10): distrusted too");
         let mut c = line(20.0, "ORDER_TOTAL, SHIP_DATE");
         c.ink = Some(18.0);
         assert!((c.real() - 20.0).abs() < 1e-9, "min(20.0, 20.2)");

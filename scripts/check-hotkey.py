@@ -116,6 +116,7 @@ if ($i) { 'image={0}x{1}' -f $i.Width, $i.Height
 """
 
 ok = False
+last_ok = False  # set once the hotkey-last.txt assertion has passed in this run
 if run("hotkey", "--status")[1] == "running":
     sys.exit("a hotkey is already running; stop it first (winshot hotkey --stop), run this check, then start it again")
 try:
@@ -124,7 +125,9 @@ try:
     assert rc == 0, out
     assert run("hotkey", "--status")[1] == "running"
     # The daemon remembers its options for `install.sh`'s `--resume`: the lines `passthrough()` writes.
-    last = f"/mnt/c/Users/{USER}/AppData/Local/winshot/hotkey-last.txt"
+    # The real %LOCALAPPDATA%, asked of Windows the way install.sh does, not guessed from $USER.
+    local_win = subprocess.check_output(["cmd.exe", "/c", "echo %LOCALAPPDATA%"], cwd="/mnt/c", text=True).strip()
+    last = subprocess.check_output(["wslpath", "-u", local_win], text=True).strip() + "/winshot/hotkey-last.txt"
     want_last = ["hotkey", "--key", args.key, "--dir", win(TMP), "--no-flash", "--no-sound"]
     read_last = lambda: [l.rstrip("\r") for l in open(last, encoding="utf-8").read().split("\n") if l.rstrip("\r")] if os.path.exists(last) else None
     end = time.time() + 5  # written just after the key is registered
@@ -132,6 +135,7 @@ try:
         time.sleep(0.2)
     got_last = read_last()
     assert got_last == want_last, f"hotkey-last.txt holds {got_last}, want {want_last}"
+    last_ok = True
     print("OK remembered: hotkey-last.txt holds the options this hotkey started with")
     rc, out = run("hotkey", "--key", args.key, "--dir", win(TMP))
     assert rc == 0 and "already running" in out, f"second start: {out}"
@@ -281,6 +285,7 @@ except BaseException:
     raise
 finally:
     run("hotkey", "--stop")
-    print("hotkey-last.txt now holds this check's options; restart your own hotkey the way you normally start it")
+    if last_ok:
+        print("hotkey-last.txt now holds this check's options; restart your own hotkey the way you normally start it")
     if ok:  # the files are pictures of the real desktop: do not leave them behind
         shutil.rmtree(TMP, ignore_errors=True)

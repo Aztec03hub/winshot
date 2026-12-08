@@ -23,8 +23,12 @@ hotkey_note() {
 }
 trap hotkey_note EXIT # also when a later step fails, so the user is never left with it silently off
 if [[ -x "$DEST/winshot.exe" ]] && [[ "$("$DEST/winshot.exe" hotkey --status 2>/dev/null | tr -d '\r')" == running ]]; then
+  # waits until the process is gone and has released the exe
+  if ! "$DEST/winshot.exe" hotkey --stop >/dev/null; then
+    echo "the hotkey could not be stopped, so winshot.exe was not updated; the hotkey is still running as it was"
+    exit 1
+  fi
   HOTKEY_WAS_RUNNING=1
-  "$DEST/winshot.exe" hotkey --stop >/dev/null # waits until the process is gone and has released the exe
 fi
 cp "$BUILT" "$DEST/winshot.exe"
 if [[ -n "$HOTKEY_WAS_RUNNING" ]] && RESUME_TRIED=1 && "$DEST/winshot.exe" hotkey --resume; then
