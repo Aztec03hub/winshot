@@ -595,6 +595,8 @@ struct ClaudePlan {
     trim: (u32, u32, u32, u32),
     text_scale: f64,
     plan: tile::Plan,
+    /// The one-line why: the text-safe scale and what it produced. `-v` prints it, the hotkey logs it.
+    reason: String,
 }
 
 fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<String, f64>, job: &Job) -> Result<ClaudePlan> {
@@ -638,15 +640,19 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
     let plan = tile::plan(f, text, o.long_edge, o.tier, !o.max_detail, o.filter)?;
     let n = plan.tiles.len();
     let tokens: u32 = plan.tiles.iter().map(|t| tile::billed(t.w, t.h)).sum();
+    let blank = plan.seams.iter().filter(|&&b| b).count();
+    let safe = format!("text-safe x{text:.3} ({how})");
+    let output = format!(
+        "output {n} image(s) at x{:.3}{} = {tokens} tokens",
+        plan.scale,
+        if n > 1 { format!(", {blank} seam(s) in blank rows, {} overlapped", plan.seams.len() - blank) } else { String::new() }
+    );
     if o.verbose {
-        eprintln!("for-claude: {}: text-safe x{text:.3} ({how}), {:.0} ms", job.label, t.elapsed().as_secs_f64() * 1e3);
-        let blank = plan.seams.iter().filter(|&&b| b).count();
+        eprintln!("for-claude: {}: {safe}, {:.0} ms", job.label, t.elapsed().as_secs_f64() * 1e3);
         eprintln!(
-            "for-claude: sent as-is it would arrive as {bw}x{bh} = {} tokens (x{:.3}); output {n} image(s) at x{:.3}{} = {tokens} tokens",
+            "for-claude: sent as-is it would arrive as {bw}x{bh} = {} tokens (x{:.3}); {output}",
             tile::billed(bw, bh),
             bw as f64 / job.frame.w as f64,
-            plan.scale,
-            if n > 1 { format!(", {blank} seam(s) in blank rows, {} overlapped", plan.seams.len() - blank) } else { String::new() }
         );
     }
     if plan.short_edge_limited {
@@ -655,7 +661,7 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
     if n > 8 {
         eprintln!("winshot: note: {n} images, ~{tokens} tokens for Claude to read; consider capturing less");
     }
-    Ok(ClaudePlan { trim: (tx, ty, tw, th), text_scale: text, plan })
+    Ok(ClaudePlan { trim: (tx, ty, tw, th), text_scale: text, plan, reason: format!("{safe}; {output}") })
 }
 
 /// --scale auto per display: calibrated, else 1/DPI; for several displays the least

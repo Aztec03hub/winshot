@@ -300,19 +300,35 @@ pub fn shape_scale(lines: &[Line]) -> Option<(f64, SmallText, Shape)> {
 }
 
 /// The lines that are not repeated glyph badges. A badge is a line of ONE word of at most
-/// 4 letters/digits whose exact text sits on at least 5 such lines (OCR reads the tiny
-/// "SQL" inside a file-type icon once per row of a file tree), AND that is icon-sized: its
-/// real height is at most `BADGE_MAX_VS_TEXT` of the smallest remaining text and at most
-/// `BADGE_MAX_VS_SAFE` of its own legibility threshold. Without the size test a real
-/// table column ("VIEW", "null", "OK" on every row) would be dropped, and a small-font
-/// status column could then be shrunk unreadable. Measured case: a 3840x2400 Snowflake
-/// page had 30 "SQL" lines (7.6 px real, next text 13.1 px) that forced 2 tiles, not 1.
+/// 4 letters/digits whose exact text appears on at least 5 lines (OCR reads the tiny
+/// "SQL" inside a file-type icon once per row of a file tree, and a tab bar), AND that is
+/// icon-sized: its real height is at most `BADGE_MAX_VS_TEXT` of the smallest remaining
+/// text and at most `BADGE_MAX_VS_SAFE` of its own legibility threshold. Without the size
+/// test a real table column ("VIEW", "null", "OK" on every row) would be dropped, and a
+/// small-font status column could then be shrunk unreadable. Measured case: a 3840x2400
+/// Snowflake page had 30 "SQL" lines (7.6 px real, next text 13.1 px) that forced 2 tiles.
+/// The count pools every line holding the word: lone, or leading or mid-line in a longer
+/// line (OCR glues, drops or splits the same badge differently from one capture to the
+/// next). A word inside a longer line counts only when its box is visibly smaller than the
+/// line's other words (at most `GLUE_MAX_RATIO` of the tallest), so a common real word at
+/// text size ("ID" in a table) does not pool. Only lone one-word lines are ever dropped.
 /// Distinct short words (row numbers 1..27) and any multi-word line always count.
 pub fn repeated_badges(lines: &[Line]) -> Vec<Line> {
-    let short = |l: &Line| l.words.len() == 1 && l.words[0].chars().count() <= BADGE_MAX_CHARS;
+    let short_word = |w: &str| w.chars().count() <= BADGE_MAX_CHARS;
+    let short = |l: &Line| l.words.len() == 1 && short_word(&l.words[0]);
     let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for l in lines.iter().filter(|l| short(l)) {
-        *seen.entry(&l.words[0]).or_default() += 1;
+    for l in lines {
+        if short(l) {
+            *seen.entry(&l.words[0]).or_default() += 1;
+        } else if l.words.len() > 1 && l.wr.len() == l.words.len() {
+            let mut counted = std::collections::HashSet::new();
+            for (i, w) in l.words.iter().enumerate().filter(|(_, w)| short_word(w)) {
+                let tallest_other = l.wr.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, r)| r.3).fold(0.0, f32::max);
+                if l.wr[i].3 <= tallest_other * GLUE_MAX_RATIO && counted.insert(w.as_str()) {
+                    *seen.entry(w).or_default() += 1;
+                }
+            }
+        }
     }
     let repeated = |l: &Line| short(l) && seen[l.words[0].as_str()] >= BADGE_REPEATS;
     let rest: Vec<Line> = lines.iter().filter(|l| !repeated(l)).cloned().collect();
@@ -405,20 +421,24 @@ fn ocr_lines_raw(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
 /// badge's and whose letters are misjudged. Word heights alone cannot find the seam:
 /// ordinary prose has neighbouring words at 0.57-0.90 of each other (x-height-only "no"
 /// beside "customer,"), and the glued pairs measured 0.79-0.89. What does mark a badge is
-/// repetition: the same short word, starting its line at the same x (+-`BADGE_X_TOL`) on
-/// at least `BADGE_REPEATS` lines, and visibly smaller than the rest of its line (at most
-/// `GLUE_MAX_RATIO` of the tallest other word). Such a word becomes its own one-word
+/// repetition: the same short word at the same x (+-`BADGE_X_TOL`) on at least
+/// `BADGE_REPEATS` lines, counting both lines where it stands alone and lines where it
+/// starts a longer line (OCR reads some rows of one column glued and some alone). A glued
+/// line is split only when its word is also visibly smaller than the rest of its line (at
+/// most `GLUE_MAX_RATIO` of the tallest other word). Such a word becomes its own one-word
 /// line, and the rest keeps its own height and rect; `repeated_badges` then judges it.
 fn split_glued_badges(lines: Vec<Line>) -> Vec<Line> {
     let short = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).count() <= BADGE_MAX_CHARS;
-    let lead = |l: &Line| (l.words.len() > 1 && l.wr.len() == l.words.len() && short(&l.words[0])).then(|| (l.words[0].clone(), l.wr[0].0));
+    let aligned = |l: &Line| l.wr.len() == l.words.len();
+    // (word, x) of a line that starts with a short word, whether or not more words follow.
+    let lead = |l: &Line| (!l.words.is_empty() && aligned(l) && short(&l.words[0])).then(|| (l.words[0].clone(), l.wr[0].0));
     let leads: Vec<Option<(String, f32)>> = lines.iter().map(lead).collect();
     let is_column = |t: &str, x: f32| leads.iter().flatten().filter(|(t2, x2)| t2 == t && (x2 - x).abs() <= BADGE_X_TOL).count() >= BADGE_REPEATS;
     let mut out = Vec::with_capacity(lines.len());
     for (l, lead) in lines.into_iter().zip(leads.iter().cloned()) {
         let tallest_rest = l.wr.iter().skip(1).map(|r| r.3).fold(0.0, f32::max);
         match lead {
-            Some((t, x)) if is_column(&t, x) && l.wr[0].3 <= tallest_rest * GLUE_MAX_RATIO => {
+            Some((t, x)) if l.words.len() > 1 && is_column(&t, x) && l.wr[0].3 <= tallest_rest * GLUE_MAX_RATIO => {
                 out.push(Line::from_words(l.words[..1].to_vec(), l.wr[..1].to_vec()));
                 out.push(Line::from_words(l.words[1..].to_vec(), l.wr[1..].to_vec()));
             }
@@ -743,6 +763,84 @@ mod tests {
         rows.reverse();
         assert_eq!(a.len(), 11, "the mid-line SQL stays inside its line");
         assert_eq!(split_glued_badges(rows).len(), a.len());
+    }
+
+    /// A tab-bar style lone badge plus ordinary body text, for the pooled-count tests.
+    fn tab_badge_and_body(extra: Vec<Line>) -> Vec<Line> {
+        let mut lines = vec![boxed(10.0, 900.0, &[("SQL", 11.0)])];
+        lines.extend(extra);
+        lines.extend((0..8).map(|i| boxed(600.0 + 48.0 * i as f32, 300.0, &[("file-0x_name-here", 23.0)])));
+        lines
+    }
+
+    fn glued_rows(n: usize) -> Vec<Line> {
+        (0..n).map(|i| boxed(100.0 + 48.0 * i as f32, 225.0, &[("SQL", 11.0), ("ao", 14.0)])).collect()
+    }
+
+    fn has_lone_sql(lines: &[Line]) -> bool {
+        lines.iter().any(|l| l.words == ["SQL"])
+    }
+
+    #[test]
+    fn a_lone_tab_badge_is_pooled_with_four_glued_tree_rows() {
+        // One lone badge elsewhere plus 4 glued rows: neither rule alone reaches 5.
+        let lines = tab_badge_and_body(glued_rows(4));
+        assert_eq!(split_glued_badges(lines.clone()).len(), lines.len(), "4 glued rows alone do not split");
+        let kept = repeated_badges(&lines);
+        assert!(!has_lone_sql(&kept), "the lone badge is dropped");
+        assert_eq!(kept.len(), lines.len() - 1, "only the lone badge goes");
+    }
+
+    #[test]
+    fn lone_lines_at_the_column_x_count_toward_the_glue_split() {
+        // 3 glued rows + 2 lone badges at the same x = 5 in the column: the glued rows split.
+        let mut lines = glued_rows(3);
+        lines.extend((0..2).map(|i| boxed(400.0 + 48.0 * i as f32, 225.0, &[("SQL", 11.0)])));
+        assert_eq!(split_glued_badges(lines).len(), 8, "3 glued became 6, 2 lone stay");
+    }
+
+    #[test]
+    fn a_lone_badge_is_pooled_with_four_mid_line_tab_occurrences() {
+        let tabs = (0..4).map(|i| boxed(10.0 + 40.0 * i as f32, 100.0, &[("name-one.sql", 20.0), ("SQL", 11.0), ("name-two.sql", 20.0)])).collect();
+        let lines = tab_badge_and_body(tabs);
+        let kept = repeated_badges(&lines);
+        assert!(!has_lone_sql(&kept));
+        assert_eq!(kept.len(), lines.len() - 1);
+    }
+
+    #[test]
+    fn a_word_on_only_four_lines_in_total_is_kept() {
+        let lines = tab_badge_and_body(glued_rows(3));
+        assert_eq!(repeated_badges(&lines).len(), lines.len());
+        let tabs = (0..3).map(|i| boxed(10.0 + 40.0 * i as f32, 100.0, &[("a-name.sql", 20.0), ("SQL", 11.0), ("b-name.sql", 20.0)])).collect();
+        let lines = tab_badge_and_body(tabs);
+        assert_eq!(repeated_badges(&lines).len(), lines.len());
+    }
+
+    #[test]
+    fn a_pooled_short_word_at_normal_text_height_is_still_real_text() {
+        // "OK" at body height on 1 lone line + 5 mid-line rows: pooled count is 6, but the
+        // lone one is not icon-sized, so it stays.
+        let mut lines = vec![boxed(10.0, 900.0, &[("OK", 21.0)])];
+        lines.extend((0..5).map(|i| boxed(60.0 + 40.0 * i as f32, 100.0, &[("row-name", 22.0), ("OK", 17.0), ("row-more", 22.0)])));
+        assert_eq!(repeated_badges(&lines).len(), lines.len());
+    }
+
+    #[test]
+    fn a_different_case_variant_does_not_pool() {
+        let tabs = (0..4).map(|i| boxed(10.0 + 40.0 * i as f32, 100.0, &[("name-one.sql", 20.0), ("sql", 11.0), ("name-two.sql", 20.0)])).collect();
+        let lines = tab_badge_and_body(tabs);
+        assert_eq!(repeated_badges(&lines).len(), lines.len(), "lowercase sql lines are another word");
+    }
+
+    #[test]
+    fn a_common_word_at_text_height_mid_line_does_not_pool() {
+        // The false-drop guard: "ID" at the same height as its neighbours is real text, so
+        // 5 such lines plus one tiny lone "ID" do not reach the count.
+        let mut lines = vec![boxed(10.0, 900.0, &[("ID", 11.0)])];
+        lines.extend((0..5).map(|i| boxed(60.0 + 40.0 * i as f32, 100.0, &[("row-name", 22.0), ("ID", 21.0), ("row-more", 22.0)])));
+        lines.extend((0..8).map(|i| boxed(600.0 + 48.0 * i as f32, 300.0, &[("file-0x_name-here", 23.0)])));
+        assert_eq!(repeated_badges(&lines).len(), lines.len());
     }
 
     #[test]
