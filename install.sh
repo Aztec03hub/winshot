@@ -25,7 +25,11 @@ trap hotkey_note EXIT # also when a later step fails, so the user is never left 
 if [[ -x "$DEST/winshot.exe" ]] && [[ "$("$DEST/winshot.exe" hotkey --status 2>/dev/null | tr -d '\r')" == running ]]; then
   # waits until the process is gone and has released the exe
   if ! "$DEST/winshot.exe" hotkey --stop >/dev/null; then
-    echo "the hotkey could not be stopped, so winshot.exe was not updated; the hotkey is still running as it was"
+    if [[ "$("$DEST/winshot.exe" hotkey --status 2>/dev/null | tr -d '\r')" == running ]]; then
+      echo "the hotkey could not be stopped, so winshot.exe was not updated; the hotkey is still running as it was"
+    else
+      echo "the hotkey could not be stopped cleanly and is no longer running, and winshot.exe was not updated; start it again the way you started it (from the app that manages it, such as Holster, or winshot hotkey with your options)"
+    fi
     exit 1
   fi
   HOTKEY_WAS_RUNNING=1

@@ -125,7 +125,7 @@ older `ZNTHROPIC_API_KEY` line is a revoked key (401).
 ## Verify
 
 ```bash
-./build.sh test                        # 101 unit tests (diff parity, before/after, hotkey, sizing)
+./build.sh test                        # 104 unit tests (diff parity, before/after, hotkey, sizing)
 python3 scripts/check-legibility.py    # OCR sweep, mixed sizes, tall page
 python3 scripts/check-fx.py            # flash on screen and not in the shot; sound plays (you will see and hear it)
 python3 scripts/check-hotkey.py        # hotkey press -> files + clipboard (pixels compared); stop your own hotkey first (`winshot hotkey --stop`); --inject sends real keys

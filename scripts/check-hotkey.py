@@ -116,13 +116,14 @@ if ($i) { 'image={0}x{1}' -f $i.Width, $i.Height
 """
 
 ok = False
-last_ok = False  # set once the hotkey-last.txt assertion has passed in this run
+last_ok = False  # set once this check's own hotkey has started: that overwrites hotkey-last.txt
 if run("hotkey", "--status")[1] == "running":
     sys.exit("a hotkey is already running; stop it first (winshot hotkey --stop), run this check, then start it again")
 try:
     print(f"== start ({args.key}, folder {TMP})")
     rc, out = run("hotkey", "--key", args.key, "--dir", win(TMP), "--no-sound", "--no-flash")
     assert rc == 0, out
+    last_ok = True
     assert run("hotkey", "--status")[1] == "running"
     # The daemon remembers its options for `install.sh`'s `--resume`: the lines `passthrough()` writes.
     # The real %LOCALAPPDATA%, asked of Windows the way install.sh does, not guessed from $USER.
@@ -135,7 +136,6 @@ try:
         time.sleep(0.2)
     got_last = read_last()
     assert got_last == want_last, f"hotkey-last.txt holds {got_last}, want {want_last}"
-    last_ok = True
     print("OK remembered: hotkey-last.txt holds the options this hotkey started with")
     rc, out = run("hotkey", "--key", args.key, "--dir", win(TMP))
     assert rc == 0 and "already running" in out, f"second start: {out}"

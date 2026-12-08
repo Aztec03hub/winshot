@@ -285,10 +285,10 @@ fn ink_height(f: &Frame, rect: (f32, f32, f32, f32)) -> Option<f32> {
         run = if n as f32 >= INK_BODY_ROW * m as f32 && n > 0 { run + 1 } else { 0 };
         best = best.max(run);
     }
-    // Only lines with a mark that sticks out past the capitals are measured, so a true
-    // measurement always leaves at least one ink row outside the body; a band that
-    // swallows every ink row is a fill, a highlight or a border.
-    (best >= 3 && best < nz.len()).then_some(best as f32)
+    // No "the body covers every ink row" guard: this runs on single words, and a word with
+    // no comma or bracket in it is exactly its capitals; fills and highlights are already
+    // excluded by the run-width rule.
+    (best >= 3).then_some(best as f32)
 }
 
 /// Whether a line is worth measuring on the pixels: Caps or Digits that today get a
@@ -299,9 +299,30 @@ fn needs_ink(words: &[String]) -> bool {
     shape.plain_ratio().is_some_and(|plain| shape.ocr_ratio(words) > plain) && chars >= INK_MIN_CHARS
 }
 
-/// `ink_height` of a line's rect, only for lines that `needs_ink`.
-fn measured_ink(f: &Frame, words: &[String], rect: (f32, f32, f32, f32)) -> Option<f32> {
-    needs_ink(words).then(|| ink_height(f, rect)).flatten()
+/// A word needs at least this many letters/digits to be measured on its own.
+const INK_WORD_MIN_CHARS: usize = 3;
+
+/// The ink height of a line: `ink_height` of each word's own box, then the LOWER median.
+/// One word can hold a cursor, an icon or a mark that reads tall; the capitals are the
+/// same in every word, so the lower median ignores a minority of tall readings and never
+/// picks the tallest. None when the boxes don't match the words or no word is measurable.
+fn line_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<f32> {
+    if wr.len() != words.len() {
+        return None;
+    }
+    let mut got: Vec<f32> = words
+        .iter()
+        .zip(wr)
+        .filter(|(w, _)| w.chars().filter(|c| c.is_alphanumeric()).count() >= INK_WORD_MIN_CHARS)
+        .filter_map(|(_, r)| ink_height(f, *r))
+        .collect();
+    got.sort_by(f32::total_cmp);
+    got.get(got.len().checked_sub(1)? / 2).copied()
+}
+
+/// `line_ink` of a line, only for lines that `needs_ink`.
+fn measured_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<f32> {
+    needs_ink(words).then(|| line_ink(f, words, wr)).flatten()
 }
 
 /// The smallest text size with real content.
@@ -609,7 +630,7 @@ fn ocr_band(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
         }
         if !words.is_empty() {
             let rect = (x0, y0, x1 - x0, y1 - y0);
-            let ink = measured_ink(f, &words, rect);
+            let ink = measured_ink(f, &words, &wr);
             out.push(Line { h, words, rect, wr, ink });
         }
     }
@@ -1153,8 +1174,72 @@ mod tests {
         let rect = (0.0, 0.0, 120.0, 24.0);
         assert_eq!(ink_height(&f, rect), Some(16.0));
         let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        assert_eq!(measured_ink(&f, &w("A,B"), rect), None);
-        assert_eq!(measured_ink(&f, &w("ORDER_TOTAL,"), rect), Some(16.0));
+        assert_eq!(measured_ink(&f, &w("A,B"), &[rect]), None);
+        assert_eq!(measured_ink(&f, &w("ORDER_TOTAL,"), &[rect]), Some(16.0));
+    }
+
+    /// Three words of five 1 px capitals, 16 rows tall, 50 px apart, a comma after the last,
+    /// plus extra rectangles; returns the frame and the three word boxes.
+    fn three_words(extra: &[(u32, u32, u32, u32)], first_shift: u32) -> (Frame, Vec<(f32, f32, f32, f32)>) {
+        let mut r = vec![(140, 20, 2, 4)];
+        for k in 0..3u32 {
+            let shift = if k == 0 { first_shift } else { 0 };
+            r.extend((0..5).map(|j| (50 * k + shift + 4 + 6 * j, 4, 1, 16)));
+        }
+        r.extend_from_slice(extra);
+        let wr = (0..3).map(|k| (50.0 * k as f32, 0.0, 50.0, 24.0)).collect();
+        (glyph_frame(150, 24, [255; 3], [20; 3], &r), wr)
+    }
+
+    fn words3() -> Vec<String> {
+        ["ORDER", "TOTAL", "SHIPS,"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn a_cursor_or_an_icon_in_one_word_is_outvoted() {
+        // A block cursor 10 px wide, 20 px tall, beside the middle word's letters.
+        let (f, wr) = three_words(&[(50 + 34, 2, 10, 20)], 0);
+        assert_eq!(ink_height(&f, wr[1]), Some(20.0), "the cursor word alone reads tall");
+        assert_eq!(line_ink(&f, &words3(), &wr), Some(16.0));
+        // A checkbox outline 18 px square inside the first word's rect, before its letters.
+        let boxed = [(0, 3, 18, 1), (0, 20, 18, 1), (0, 3, 1, 18), (17, 3, 1, 18)];
+        let (f, wr) = three_words(&boxed, 20);
+        assert_eq!(ink_height(&f, wr[0]), Some(18.0), "the checkbox word alone reads tall");
+        assert_eq!(line_ink(&f, &words3(), &wr), Some(16.0));
+        // The known limit: a one-word line has no other word to outvote the cursor.
+        let (f, wr) = three_words(&[(50 + 34, 2, 10, 20)], 0);
+        assert_eq!(line_ink(&f, &words3()[1..2], &wr[1..2]), Some(20.0));
+    }
+
+    #[test]
+    fn line_ink_takes_the_lower_median_of_the_words_that_can_be_measured() {
+        // Words 40 px wide: a bar of rows `h` tall per word, so each word reads h.
+        let build = |hs: &[u32]| {
+            let mut r = vec![];
+            for (k, &h) in hs.iter().enumerate() {
+                let x = 40 * k as u32;
+                r.extend((0..5).map(|j| (x + 4 + 6 * j, 4, 1, h)));
+            }
+            let wr: Vec<_> = (0..hs.len()).map(|k| (40.0 * k as f32, 0.0, 40.0, 30.0)).collect();
+            (glyph_frame(40 * hs.len() as u32, 30, [255; 3], [20; 3], &r), wr)
+        };
+        let w = |n: usize| vec!["ABC".to_string(); n];
+        let (f, wr) = build(&[16, 18]);
+        assert_eq!(line_ink(&f, &w(2), &wr), Some(16.0));
+        let (f, wr) = build(&[16, 18, 16, 18]);
+        assert_eq!(line_ink(&f, &w(4), &wr), Some(16.0));
+        // A 1-letter word that would read 25 is skipped.
+        let (f, wr) = build(&[16, 25]);
+        let words = vec!["ABC".to_string(), "A".to_string()];
+        assert_eq!(line_ink(&f, &words, &wr), Some(16.0));
+        assert_eq!(line_ink(&f, &w(1), &wr), None, "mismatched lengths");
+        assert_eq!(line_ink(&f, &["A".to_string(), "B".to_string()], &wr), None, "nothing measurable");
+    }
+
+    #[test]
+    fn a_plain_word_reads_its_own_height() {
+        let (f, wr) = three_words(&[], 0);
+        assert_eq!(ink_height(&f, wr[0]), Some(16.0));
     }
 
     #[test]

@@ -472,11 +472,15 @@ height, never near 1.45, and a 1.45 guess put capitals on the edge of the one-im
 (a screen fits one image at text-safe x0.548 or less, so every caps line must read 12.8 px
 or more), where one pixel of box jitter split the screen in two. So a Caps or Digits line
 that today gets 1.45 or 1.2 and holds at least 6 letters or digits is measured: take the
-OCR box, use the per-channel median colour as the background, call a pixel ink when it is
-more than 0.3 of the strongest difference from it (no contrast under 24: not measured), and
-count ink per row. A row is body ink when it holds at least 0.65 of the median non-empty
-row, and the longest run of body rows is the capitals' own height, because a comma, quote,
-bracket, underscore or Q tail adds only a few thin rows.
+OCR box of each word of at least 3 letters or digits on its own, use the per-channel median
+colour as the background, call a pixel ink when it is more than 0.3 of the strongest
+difference from it (no contrast under 24: not measured), and count ink per row. A row is
+body ink when it holds at least 0.65 of the median non-empty row, and the longest run of
+body rows is that word's capital height, because a comma, quote, bracket, underscore or Q
+tail adds only a few thin rows. The line's reading is the LOWER median of its words'
+readings (the smaller of two, the middle of three): one word can hold a block cursor, an
+icon or a checkbox outline that reads tall, while the capitals are the same in every word,
+so a minority of tall readings is outvoted and the tallest is never picked.
 
 | line kind | OCR box | capital ink rows | box / ink | old estimate | ink / 0.90 |
 |---|---|---|---|---|---|
@@ -487,12 +491,10 @@ bracket, underscore or Q tail adds only a few thin rows.
 | digits with slashes | 19 | 17 | 1.12 | 13.1 | 17.0 |
 | plain caps (no stretching mark) | 17-19 | 17-18 | 1.00-1.06 | box / 0.90 | same |
 
-Three rules refuse a measurement that can't be the capitals. A horizontal run of ink longer
+Two rules refuse a measurement that can't be the capitals. A horizontal run of ink longer
 than the rect is tall counts for nothing: the widest stroke of a capital or digit is its bar,
 which is narrower than the letter, which is narrower than the line is tall, so anything wider
-is a highlight, fill, underline, border or gradient. The reading is dropped when the body run
-covers every ink row (a measured line always has a mark sticking out past the capitals). And
-a reading above box / (plain ratio x 1.10) is distrusted, not capped: a stretched line's box
+is a highlight, fill, underline, border or gradient. And a reading above box / (plain ratio x 1.10) is distrusted, not capped: a stretched line's box
 is at least 1.10x its capitals (measured 1.11 to 1.24), so such a reading measured something
 else and the line falls back to its box estimate. In review, a selection highlight, an
 inverted word or a cell fill made the whole rect read as capitals, up to 1.5x too tall,
@@ -501,8 +503,9 @@ which is the dangerous direction.
 The line's real height is then ink / 0.90 (digits: ink / 1.0), never below the old estimate
 (box / 1.45 or 1.2). The worst case left: a wrong reading that lands inside the bound can
 be up to (box / 1.10) / the true capitals; the bracketed word measured above (box over
-capitals 1.47) would allow 1.34x. None of the frames built in review reached a wrong reading
-inside the bound. 1.45 and 1.2
+capitals 1.47) would allow 1.34x. A cursor or icon inside a ONE-word line can still read
+that way (1.125x too tall in the built frame), since no other word outvotes it; with two or
+more words the other words do. 1.45 and 1.2
 stay as the lower bound and as the estimate for lines too short to measure. `--dump-text`
 shows `[ink N]` on each measured line. Unmeasured: this is one frame, one UI font family
 and the dark and light themes of one app, and no Claude read-back run was done on the
