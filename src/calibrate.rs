@@ -41,6 +41,9 @@ const BADGE_MAX_VS_SAFE: f64 = 1.2;
 /// badge word at most this fraction of the tallest other word (measured pairs 0.55-0.89).
 const BADGE_X_TOL: f32 = 3.0;
 const GLUE_MAX_RATIO: f32 = 0.9;
+/// Two boxes are the same badge only when the taller is at most this multiple of the
+/// shorter (measured badge boxes: 9 to 11 px for one glyph across OCR runs, ratio 1.22).
+const BADGE_SAME_SIZE: f32 = 1.25;
 /// OCR box / capital ink height for Caps whose only stretching mark is `_` (see `Shape::ocr_ratio`).
 const UNDERSCORE_CAPS_RATIO: f64 = 1.2;
 /// Lines within this height ratio count as one text size.
@@ -309,28 +312,36 @@ pub fn shape_scale(lines: &[Line]) -> Option<(f64, SmallText, Shape)> {
 /// Snowflake page had 30 "SQL" lines (7.6 px real, next text 13.1 px) that forced 2 tiles.
 /// The count pools every line holding the word: lone, or leading or mid-line in a longer
 /// line (OCR glues, drops or splits the same badge differently from one capture to the
-/// next). A word inside a longer line counts only when its box is visibly smaller than the
-/// line's other words (at most `GLUE_MAX_RATIO` of the tallest), so a common real word at
-/// text size ("ID" in a table) does not pool. Only lone one-word lines are ever dropped.
-/// Distinct short words (row numbers 1..27) and any multi-word line always count.
+/// next), but only occurrences whose own box height matches the lone line's (the taller
+/// at most `BADGE_SAME_SIZE` of the shorter): a badge is one glyph at one size, while a
+/// short ordinary word ("or", "ID") sits under `GLUE_MAX_RATIO` of its neighbours too. A
+/// word inside a longer line must also pass that 0.9 test. Only lone one-word lines are
+/// ever dropped. Distinct short words (row numbers 1..27) and any multi-word line always
+/// count. (The all-characters length here is stricter than `split_glued_badges`, which
+/// must see through punctuation OCR glues onto a badge; a punctuated word is never dropped.)
 pub fn repeated_badges(lines: &[Line]) -> Vec<Line> {
     let short_word = |w: &str| w.chars().count() <= BADGE_MAX_CHARS;
     let short = |l: &Line| l.words.len() == 1 && short_word(&l.words[0]);
-    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let own_h = |l: &Line| if l.wr.len() == 1 { l.wr[0].3 } else { l.h };
+    // word -> box height of each line holding it (a word once per line).
+    let mut occ: std::collections::HashMap<&str, Vec<f32>> = std::collections::HashMap::new();
     for l in lines {
         if short(l) {
-            *seen.entry(&l.words[0]).or_default() += 1;
+            occ.entry(&l.words[0]).or_default().push(own_h(l));
         } else if l.words.len() > 1 && l.wr.len() == l.words.len() {
             let mut counted = std::collections::HashSet::new();
             for (i, w) in l.words.iter().enumerate().filter(|(_, w)| short_word(w)) {
                 let tallest_other = l.wr.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, r)| r.3).fold(0.0, f32::max);
                 if l.wr[i].3 <= tallest_other * GLUE_MAX_RATIO && counted.insert(w.as_str()) {
-                    *seen.entry(w).or_default() += 1;
+                    occ.entry(w).or_default().push(l.wr[i].3);
                 }
             }
         }
     }
-    let repeated = |l: &Line| short(l) && seen[l.words[0].as_str()] >= BADGE_REPEATS;
+    let repeated = |l: &Line| {
+        let h = own_h(l);
+        short(l) && occ[l.words[0].as_str()].iter().filter(|&&o| o.max(h) <= o.min(h) * BADGE_SAME_SIZE).count() >= BADGE_REPEATS
+    };
     let rest: Vec<Line> = lines.iter().filter(|l| !repeated(l)).cloned().collect();
     let Some(next) = raw_groups(&rest).iter().map(|g| g.1.h as f64).reduce(f64::min) else { return lines.to_vec() };
     let icon_sized = |l: &Line| {
@@ -428,6 +439,8 @@ fn ocr_lines_raw(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
 /// most `GLUE_MAX_RATIO` of the tallest other word). Such a word becomes its own one-word
 /// line, and the rest keeps its own height and rect; `repeated_badges` then judges it.
 fn split_glued_badges(lines: Vec<Line>) -> Vec<Line> {
+    // Counts letters and digits only (unlike `repeated_badges`, which counts every
+    // character): the split must see through punctuation OCR glues onto a badge.
     let short = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).count() <= BADGE_MAX_CHARS;
     let aligned = |l: &Line| l.wr.len() == l.words.len();
     // (word, x) of a line that starts with a short word, whether or not more words follow.
@@ -841,6 +854,40 @@ mod tests {
         lines.extend((0..5).map(|i| boxed(60.0 + 40.0 * i as f32, 100.0, &[("row-name", 22.0), ("ID", 21.0), ("row-more", 22.0)])));
         lines.extend((0..8).map(|i| boxed(600.0 + 48.0 * i as f32, 300.0, &[("file-0x_name-here", 23.0)])));
         assert_eq!(repeated_badges(&lines).len(), lines.len());
+    }
+
+    fn body_lines() -> Vec<Line> {
+        (0..8).map(|i| boxed(600.0 + 48.0 * i as f32, 300.0, &[("file-0x_name-here", 23.0)])).collect()
+    }
+
+    #[test]
+    fn a_tiny_lone_word_is_kept_when_its_mid_line_twins_are_text_sized() {
+        let mut lines = vec![boxed(10.0, 900.0, &[("or", 5.0)])];
+        lines.extend((0..5).map(|i| boxed(60.0 + 40.0 * i as f32, 100.0, &[("row-name", 22.0), ("or", 13.0), ("row-more", 22.0)])));
+        lines.extend(body_lines());
+        assert_eq!(repeated_badges(&lines).len(), lines.len());
+        let mut caps = vec![boxed(10.0, 900.0, &[("ID", 7.0)])];
+        caps.extend((0..5).map(|i| boxed(60.0 + 40.0 * i as f32, 100.0, &[("ID", 16.0), ("query_type", 21.0)])));
+        caps.extend(body_lines());
+        assert_eq!(repeated_badges(&caps).len(), caps.len());
+    }
+
+    #[test]
+    fn a_badge_within_a_quarter_of_its_twins_still_pools() {
+        let mut lines = vec![boxed(10.0, 900.0, &[("SQL", 9.0)])];
+        lines.extend(glued_rows(4));
+        lines.extend(body_lines());
+        let kept = repeated_badges(&lines);
+        assert!(!has_lone_sql(&kept));
+        assert_eq!(kept.len(), lines.len() - 1);
+    }
+
+    #[test]
+    fn a_word_twice_on_one_line_counts_once() {
+        let mut lines = vec![boxed(10.0, 900.0, &[("SQL", 11.0)])];
+        lines.extend((0..2).map(|i| boxed(60.0 + 40.0 * i as f32, 100.0, &[("SQL", 11.0), ("name-one.sql", 20.0), ("SQL", 11.0), ("name-two.sql", 20.0)])));
+        lines.extend(body_lines());
+        assert_eq!(repeated_badges(&lines).len(), lines.len(), "3 lines in all, under 5");
     }
 
     #[test]

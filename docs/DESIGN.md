@@ -238,10 +238,13 @@ real content**:
   at least 5 OCR lines, and only while icon-sized. The count is pooled, because OCR reads
   the same badge differently from one capture to the next (a tab bar, a file tree, glued
   or alone): it adds the lone one-word lines to the lines where the word leads or sits
-  mid-line ("SQL name-one.sql SQL name-two.sql"), each line once. A word inside a longer
-  line counts only when its box is at most 0.9 of the tallest other word in that line (the
-  glue split's test), so a common real word at text size ("ID" in a table) does not pool.
-  Only lone one-word lines are ever dropped. Icon-sized means real height at most 0.6 of the smallest remaining text AND at most 1.2x
+  mid-line ("SQL name-one.sql SQL name-two.sql"), each line once. Only occurrences at the
+  same size as the lone line count (the taller box at most 1.25x the shorter), because a
+  badge is one glyph at one size while short ordinary words sit under 0.9 of their
+  neighbours too ("or" in prose, "ID" beside "query_type"). A word inside a longer line
+  must also be at most 0.9 of the tallest other word in that line (the glue split's test).
+  Only lone one-word lines are ever dropped. Icon-sized means real height at most 0.6 of
+  the smallest remaining text AND at most 1.2x
   its own legibility threshold (so a real status column such as "VIEW" or "null" on every
   row still counts; on the same page 28 "VIEW" and 22 "null" lines stay in). Measured
   on a 3840x2400 Snowflake page: OCR read the tiny "SQL" inside a file-type icon on 30
@@ -258,8 +261,8 @@ real content**:
   repetition instead: the same word of at most 4 letters or digits at the same x (within
   3 px) on at least 5 lines, counting both lone one-word lines and lines it starts (OCR
   reads some rows of one column glued and some alone). A glued line is split only when
-  the word is also at most 0.9 of the tallest other word in its line. That word becomes its own one-word line and the rest keeps its
-  own height and rect, so the badge rule above judges both. A one-off small glyph glued
+  the word is also at most 0.9 of the tallest other word in its line. That word becomes
+  its own one-word line and the rest keeps its own height and rect, so the badge rule above judges both. A one-off small glyph glued
   to a header ("A EVENT_TYPE") is not split; `--dump-text` prints per-word heights and
   lists every split line.
 
