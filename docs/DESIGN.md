@@ -504,8 +504,11 @@ The line's real height is then ink / 0.90 (digits: ink / 1.0), never below the o
 (box / 1.45 or 1.2). The worst case left: a wrong reading that lands inside the bound can
 be up to (box / 1.10) / the true capitals; the bracketed word measured above (box over
 capitals 1.47) would allow 1.34x. A cursor or icon inside a ONE-word line can still read
-that way (1.125x too tall in the built frame), since no other word outvotes it; with two or
-more words the other words do. 1.45 and 1.2
+that way, since no other word outvotes it: about 1.13x too tall on boxes in the measured
+range (1.11 to 1.24 of the capitals), and 1.25x in the unit test's frame, whose box is 1.5x
+its capitals. With two or more words the other words outvote it. A light font whose
+underscore touches the baseline with no gap row reads 18 for 16 px capitals (1.125x), and
+the bound accepts it. 1.45 and 1.2
 stay as the lower bound and as the estimate for lines too short to measure. `--dump-text`
 shows `[ink N]` on each measured line. Unmeasured: this is one frame, one UI font family
 and the dark and light themes of one app, and no Claude read-back run was done on the
@@ -698,7 +701,7 @@ winshot's full stamp (`2026-10-09_10_48_16_417`, then `-title`, `~n` or nothing,
 after each press and at start; a `2024-trip.png` in the same folder is never touched, and
 nothing is deleted unless asked.
 
-**Tests.** 93 unit tests in all (20 in the hotkey module) cover everything pure there (key parsing, title sanitising, name building
+**Tests.** 104 unit tests in all (20 in the hotkey module) cover everything pure there (key parsing, title sanitising, name building
 and same-millisecond collisions, the stamp test and decoys for pruning, argument quoting, the DIB
 and file-list layouts). `scripts/check-hotkey.py` runs the rest on the real desktop: start,
 a second start, one press (file name; clipboard text and file list equal the file's path; the
