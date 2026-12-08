@@ -303,7 +303,7 @@ pub fn shape_scale(lines: &[Line]) -> Option<(f64, SmallText, Shape)> {
 }
 
 /// The lines that are not repeated glyph badges. A badge is a line of ONE word of at most
-/// 4 letters/digits whose exact text appears on at least 5 lines (OCR reads the tiny
+/// 4 characters (every character counts) whose exact text appears on at least 5 lines (OCR reads the tiny
 /// "SQL" inside a file-type icon once per row of a file tree, and a tab bar), AND that is
 /// icon-sized: its real height is at most `BADGE_MAX_VS_TEXT` of the smallest remaining
 /// text and at most `BADGE_MAX_VS_SAFE` of its own legibility threshold. Without the size
