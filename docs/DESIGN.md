@@ -234,18 +234,18 @@ real content**:
   24 letters or digits, so an icon misread as "e" or a lone badge digit cannot pin it;
 - recall is measured on that group's words only;
 - repeated icon badges are dropped first (`calibrate::repeated_badges`): a line of ONE word
-  of at most 4 letters or digits whose exact text (case and punctuation exact) appears on
-  at least 5 OCR lines, and only while icon-sized. The count is pooled, because OCR reads
-  the same badge differently from one capture to the next (a tab bar, a file tree, glued
-  or alone): it adds the lone one-word lines to the lines where the word leads or sits
-  mid-line ("SQL name-one.sql SQL name-two.sql"), each line once. Only occurrences at the
-  same size as the lone line count (the taller box at most 1.25x the shorter), because a
-  badge is one glyph at one size while short ordinary words sit under 0.9 of their
-  neighbours too ("or" in prose, "ID" beside "query_type"). A word inside a longer line
-  must also be at most 0.9 of the tallest other word in that line (the glue split's test).
-  Only lone one-word lines are ever dropped. Icon-sized means real height at most 0.6 of
-  the smallest remaining text AND at most 1.2x
-  its own legibility threshold (so a real status column such as "VIEW" or "null" on every
+  of at most 4 characters (every character counts, so "SQL:" or "(OK)" is never a badge)
+  whose exact text (case and punctuation exact) appears on at least 5 OCR lines, and only
+  while icon-sized. The count is pooled, because OCR reads the same badge differently from
+  one capture to the next (alone, or glued as the first word of a file-tree row): it adds
+  the lone one-word lines to the longer lines that START with the word, when it is at most
+  0.9 of the tallest other word in its line (the glue split's test). Only occurrences at
+  the same size as the lone line count (the taller box at most 1.25x the shorter), because
+  a badge is one glyph at one size while short ordinary words sit under 0.9 of their
+  neighbours too ("or" in prose, "ID" beside "query_type"). Mid-line occurrences never
+  count: a legend of small tags that also appear as pills inside rows is real text. Only
+  lone one-word lines are ever dropped. Icon-sized means real height at most 0.6 of the
+  smallest remaining text AND at most 1.2x its own legibility threshold (so a real status column such as "VIEW" or "null" on every
   row still counts; on the same page 28 "VIEW" and 22 "null" lines stay in). Measured
   on a 3840x2400 Snowflake page: OCR read the tiny "SQL" inside a file-type icon on 30
   rows (8 px real height), which set the Caps scale at x0.923 and forced 2 tiles (8646
@@ -588,8 +588,9 @@ print goes to the log instead (the all-black-frame warning is logged; the "too l
 measure, using the fallback scale" warning is not, and is not visible anywhere). Every press
 also logs the reason behind its size, on the same line as `DISPLAYn -> N file(s)`: the
 text-safe scale with the smallest text that set it (with an example of its words), and
-"output N image(s) at x... = T tokens". It is the same text `winshot -v` prints
-(`ClaudePlan::reason`), so a surprising tile count can be explained from the log alone.
+"output N image(s) at x... = T tokens". These are the same two pieces `winshot -v` prints,
+joined on one log line (`ClaudePlan::reason`), so a surprising tile count can be explained
+from the log alone.
 
 **When a press fails.** It logs, beeps and the daemon carries on. A panic is caught per press
 (and logged by a panic hook, since stderr is lost); a failed grab is retried once with a new D3D
