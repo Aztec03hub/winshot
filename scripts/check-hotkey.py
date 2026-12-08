@@ -123,6 +123,16 @@ try:
     rc, out = run("hotkey", "--key", args.key, "--dir", win(TMP), "--no-sound", "--no-flash")
     assert rc == 0, out
     assert run("hotkey", "--status")[1] == "running"
+    # The daemon remembers its options for `install.sh`'s `--resume`: the lines `passthrough()` writes.
+    last = f"/mnt/c/Users/{USER}/AppData/Local/winshot/hotkey-last.txt"
+    want_last = ["hotkey", "--key", args.key, "--dir", win(TMP), "--no-flash", "--no-sound"]
+    read_last = lambda: [l.rstrip("\r") for l in open(last, encoding="utf-8").read().split("\n") if l.rstrip("\r")] if os.path.exists(last) else None
+    end = time.time() + 5  # written just after the key is registered
+    while time.time() < end and read_last() != want_last:
+        time.sleep(0.2)
+    got_last = read_last()
+    assert got_last == want_last, f"hotkey-last.txt holds {got_last}, want {want_last}"
+    print("OK remembered: hotkey-last.txt holds the options this hotkey started with")
     rc, out = run("hotkey", "--key", args.key, "--dir", win(TMP))
     assert rc == 0 and "already running" in out, f"second start: {out}"
 
@@ -271,5 +281,6 @@ except BaseException:
     raise
 finally:
     run("hotkey", "--stop")
+    print("hotkey-last.txt now holds this check's options; restart your own hotkey the way you normally start it")
     if ok:  # the files are pictures of the real desktop: do not leave them behind
         shutil.rmtree(TMP, ignore_errors=True)

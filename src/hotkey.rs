@@ -167,10 +167,7 @@ pub fn run(a: HotkeyArgs) -> Result<()> {
         return Ok(());
     }
     if a.resume {
-        let p = last_args_path();
-        let parsed = remembered_args(&std::fs::read_to_string(&p).unwrap_or_default())
-            .map_err(|e| anyhow::anyhow!("the hotkey's last options can't be restored ({}): {e}", p.display()))?;
-        return run(parsed);
+        return run(resume_args(&last_args_path())?);
     }
     // Removing the autostart entry needs no valid key or folder (a layout change must not trap it there).
     if let Some(Toggle::Off) = a.autostart {
@@ -303,8 +300,14 @@ fn daemon_inner(a: &HotkeyArgs) -> Result<()> {
         log(&format!("hotkey {} registered; saving to {}", a.key, dir.display()));
         // Remembered for `--resume`: install.sh restarts a hotkey it had to stop with these options.
         let last = last_args_path();
-        if let Err(e) = remember(&a.passthrough(), &last) {
+        if dir.to_str().is_none() {
+            // The options file is text: a folder name that isn't valid Unicode can't be stored faithfully.
+            let _ = std::fs::remove_file(&last);
+            log("the folder name can't be remembered; a reinstall won't restart the hotkey");
+        } else if let Err(e) = remember(&a.passthrough(), &last) {
             log(&format!("could not save the options to {}: {e}", last.display()));
+            // An older run's options must not be restored as if they were this run's.
+            let _ = std::fs::remove_file(&last);
         }
         let _rdp = if a.no_rdp_hook { None } else { Some(rdp::start(hwnd, mods, vk)) };
         if let Some(n) = a.prune_days {
@@ -999,9 +1002,17 @@ fn decode_args(text: &str) -> Vec<String> {
     text.split('\n').map(|s| s.strip_suffix('\r').unwrap_or(s)).filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
-/// What the daemon writes for `--resume` to read back.
+/// What the daemon writes for `--resume` to read back. Written beside the file and renamed over
+/// it, so a reader never sees half a file.
 fn remember(args: &[String], path: &Path) -> std::io::Result<()> {
-    std::fs::write(path, encode_args(args))
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, encode_args(args))?;
+    std::fs::rename(&tmp, path)
+}
+
+/// The options `--resume` starts with: the remembered file's, validated. An unreadable file counts as empty.
+fn resume_args(path: &Path) -> Result<HotkeyArgs> {
+    remembered_args(&std::fs::read_to_string(path).unwrap_or_default()).map_err(|e| anyhow::anyhow!("the hotkey's last options can't be restored ({}): {e}", path.display()))
 }
 
 /// The whole "remembered file text -> options" step of `--resume`: the text must hold a plain
@@ -1093,13 +1104,55 @@ mod tests {
         }
     }
 
+    /// A unique temp path (process id and test name) that is deleted, with its `.tmp` sibling, on drop.
+    struct TempFile(PathBuf);
+
+    impl TempFile {
+        fn new(test: &str) -> Self {
+            TempFile(std::env::temp_dir().join(format!("winshot-{}-{test}.txt", std::process::id())))
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(self.0.with_extension("tmp"));
+        }
+    }
+
     #[test]
     fn the_daemon_write_reads_back() {
-        let p = std::env::temp_dir().join("winshot-remember-test.txt");
-        remember(&remembered(), &p).unwrap();
-        let got = remembered_args(&std::fs::read_to_string(&p).unwrap()).unwrap().passthrough();
-        std::fs::remove_file(&p).unwrap();
+        let p = TempFile::new("the_daemon_write_reads_back");
+        remember(&remembered(), &p.0).unwrap();
+        let got = remembered_args(&std::fs::read_to_string(&p.0).unwrap()).unwrap().passthrough();
         assert_eq!(got, remembered());
+    }
+
+    #[test]
+    fn resume_args_restores_what_the_daemon_remembered() {
+        // This is the test that fails if `--resume` started with default options instead of the file's.
+        let p = TempFile::new("resume_args_restores");
+        remember(&remembered(), &p.0).unwrap();
+        assert_eq!(resume_args(&p.0).unwrap().passthrough(), remembered());
+    }
+
+    #[test]
+    fn resume_args_on_a_missing_file_names_the_path_and_advises_nothing() {
+        let p = TempFile::new("resume_args_missing");
+        let e = resume_args(&p.0).err().expect("a missing file must be an error").to_string();
+        assert!(e.contains(&p.0.display().to_string()), "{e}");
+        assert!(!e.contains("winshot hotkey"), "{e}");
+    }
+
+    #[test]
+    fn remember_replaces_the_whole_file_and_leaves_no_temp_file() {
+        let p = TempFile::new("remember_replaces");
+        let long: Vec<String> = (0..50).map(|i| format!("a-long-argument-number-{i}")).collect();
+        remember(&long, &p.0).unwrap();
+        let short = vec!["hotkey".to_string(), "--key".into(), "ctrl+f24".into()];
+        remember(&short, &p.0).unwrap();
+        assert_eq!(std::fs::read_to_string(&p.0).unwrap(), encode_args(&short));
+        assert!(!p.0.with_extension("tmp").exists());
     }
 
     #[test]

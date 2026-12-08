@@ -12,14 +12,22 @@ BUILT=$(wslpath -u "${WINSHOT_TARGET_DIR:-$LOCALAPPDATA_WIN\\winshot-build\\targ
 mkdir -p "$DEST" "$BIN"
 # A running hotkey keeps winshot.exe locked; stop it, copy, and start it again.
 HOTKEY_WAS_RUNNING=
-hotkey_note() { [[ -z "$HOTKEY_WAS_RUNNING" ]] || echo "the hotkey was stopped to update winshot.exe and could not be restarted with its old options; start it again the way you started it (from the app that manages it, such as Holster, or winshot hotkey with your options)"; }
+RESUME_TRIED=
+hotkey_note() {
+  [[ -n "$HOTKEY_WAS_RUNNING" ]] || return 0
+  if [[ -n "$RESUME_TRIED" ]]; then
+    echo "the hotkey was stopped to update winshot.exe and could not be restarted with its old options; start it again the way you started it (from the app that manages it, such as Holster, or winshot hotkey with your options)"
+  else
+    echo "the hotkey was stopped to update winshot.exe and the update failed before it could be restarted; start it again the way you started it (from the app that manages it, such as Holster, or winshot hotkey with your options)"
+  fi
+}
 trap hotkey_note EXIT # also when a later step fails, so the user is never left with it silently off
 if [[ -x "$DEST/winshot.exe" ]] && [[ "$("$DEST/winshot.exe" hotkey --status 2>/dev/null | tr -d '\r')" == running ]]; then
   HOTKEY_WAS_RUNNING=1
   "$DEST/winshot.exe" hotkey --stop >/dev/null # waits until the process is gone and has released the exe
 fi
 cp "$BUILT" "$DEST/winshot.exe"
-if [[ -n "$HOTKEY_WAS_RUNNING" ]] && "$DEST/winshot.exe" hotkey --resume; then
+if [[ -n "$HOTKEY_WAS_RUNNING" ]] && RESUME_TRIED=1 && "$DEST/winshot.exe" hotkey --resume; then
   echo "the hotkey was restarted with the options it had"
   HOTKEY_WAS_RUNNING=
 fi

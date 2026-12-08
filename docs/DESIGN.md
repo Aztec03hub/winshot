@@ -632,7 +632,9 @@ folder and prune options persist; the key and folder are validated before anythi
 and `--dir` is stored absolute (the shim translates WSL paths for it). `--stop` waits until the
 window is gone, because a restart or an install right after must not race the exiting process.
 The daemon remembers its own options in `hotkey-last.txt` (next to the log, one argument per
-line, written once the key is registered, never deleted). `install.sh` stops a running hotkey
+line, written once the key is registered, atomically: a temp file renamed over it. A failed write, or a
+folder name that isn't valid Unicode, removes the file instead, so a reinstall prints the note rather
+than restoring an older run's options; `check-hotkey.py` asserts the file's lines). `install.sh` stops a running hotkey
 before copying the exe (it is locked while it runs) and restarts it with `hotkey --resume`, which
 re-reads those options (`remembered_args` in `src/hotkey.rs` is the one place that turns the
 file's text into options, and it refuses anything but a plain start), so a reinstall changes
@@ -647,7 +649,7 @@ winshot's full stamp (`2026-10-09_10_48_16_417`, then `-title`, `~n` or nothing,
 after each press and at start; a `2024-trip.png` in the same folder is never touched, and
 nothing is deleted unless asked.
 
-**Tests.** 90 unit tests in all (17 in the hotkey module) cover everything pure there (key parsing, title sanitising, name building
+**Tests.** 93 unit tests in all (20 in the hotkey module) cover everything pure there (key parsing, title sanitising, name building
 and same-millisecond collisions, the stamp test and decoys for pruning, argument quoting, the DIB
 and file-list layouts). `scripts/check-hotkey.py` runs the rest on the real desktop: start,
 a second start, one press (file name; clipboard text and file list equal the file's path; the
