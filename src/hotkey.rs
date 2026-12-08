@@ -458,7 +458,8 @@ fn process(g: Grab, dir: &Path, hwnd: HWND) -> Result<()> {
     let shot = <crate::Cli as clap::Parser>::parse_from(["winshot"]).shot;
     let name = g.name.clone();
     let job = crate::Job { frame: g.frame, displays: vec![g.index], rect: g.rect, label: g.name, suffix: None };
-    let tiles = crate::for_claude(&shot, &ds, &crate::calibrate::load(), &job)?;
+    let decided = crate::claude_plan(&shot, &ds, &crate::calibrate::load(), &job)?;
+    let (tiles, reason) = (decided.plan.tiles, decided.reason);
     let names = file_names(&unique_stem_at(dir, &g.stamp, &g.title), tiles.len());
     let mut paths = Vec::new();
     let mut png = Vec::new();
@@ -472,7 +473,7 @@ fn process(g: Grab, dir: &Path, hwnd: HWND) -> Result<()> {
     // One image fits one clipboard slot; several tiles go as files and paths only.
     let image = (tiles.len() == 1).then(|| (&tiles[0], png.as_slice()));
     set_clipboard(hwnd, image, &paths)?;
-    log(&format!("{name} -> {} file(s), first {}", paths.len(), paths[0].display()));
+    log(&format!("{name} -> {} file(s), first {}; {reason}", paths.len(), paths[0].display()));
     Ok(())
 }
 

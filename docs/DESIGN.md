@@ -234,9 +234,18 @@ real content**:
   24 letters or digits, so an icon misread as "e" or a lone badge digit cannot pin it;
 - recall is measured on that group's words only;
 - repeated icon badges are dropped first (`calibrate::repeated_badges`): a line of ONE word
-  of at most 4 letters or digits whose exact text sits on at least 5 such lines, and only
-  while icon-sized: real height at most 0.6 of the smallest remaining text AND at most 1.2x
-  its own legibility threshold (so a real status column such as "VIEW" or "null" on every
+  of at most 4 characters (every character counts, so "SQL:" or "(OK)" is never a badge)
+  whose exact text (case and punctuation exact) appears on at least 5 OCR lines, and only
+  while icon-sized. The count is pooled, because OCR reads the same badge differently from
+  one capture to the next (alone, or glued as the first word of a file-tree row): it adds
+  the lone one-word lines to the longer lines that START with the word, when it is at most
+  0.9 of the tallest other word in its line (the glue split's test). Only occurrences at
+  the same size as the lone line count (the taller box at most 1.25x the shorter), because
+  a badge is one glyph at one size while short ordinary words sit under 0.9 of their
+  neighbours too ("or" in prose, "ID" beside "query_type"). Mid-line occurrences never
+  count: a legend of small tags that also appear as pills inside rows is real text. Only
+  lone one-word lines are ever dropped. Icon-sized means real height at most 0.6 of the
+  smallest remaining text AND at most 1.2x its own legibility threshold (so a real status column such as "VIEW" or "null" on every
   row still counts; on the same page 28 "VIEW" and 22 "null" lines stay in). Measured
   on a 3840x2400 Snowflake page: OCR read the tiny "SQL" inside a file-type icon on 30
   rows (8 px real height), which set the Caps scale at x0.923 and forced 2 tiles (8646
@@ -249,10 +258,11 @@ real content**:
   line whose height is the badge's. Word heights cannot find that seam: in prose, 124 of
   190 adjacent word pairs differ by more than 15% and 40 by more than 40% (x-height-only
   "no" beside "customer,"), while the glued pairs measured 0.55-0.89. The seam is found by
-  repetition instead: the same word of at most 4 letters or digits starting a multi-word
-  line at the same x (within 3 px) on at least 5 lines, and at most 0.9 of the tallest
-  other word in its line. That word becomes its own one-word line and the rest keeps its
-  own height and rect, so the badge rule above judges both. A one-off small glyph glued
+  repetition instead: the same word of at most 4 letters or digits at the same x (within
+  3 px) on at least 5 lines, counting both lone one-word lines and lines it starts (OCR
+  reads some rows of one column glued and some alone). A glued line is split only when
+  the word is also at most 0.9 of the tallest other word in its line. That word becomes
+  its own one-word line and the rest keeps its own height and rect, so the badge rule above judges both. A one-off small glyph glued
   to a header ("A EVENT_TYPE") is not split; `--dump-text` prints per-word heights and
   lists every split line.
 
@@ -575,7 +585,12 @@ physical-size check) then `for_claude` (measure the smallest text, scale, tile).
 and shutter start after the frame is in memory, as always. Differences from a plain run: the
 cursor is never included, and the daemon's stderr is the null device, so what `shoot` would
 print goes to the log instead (the all-black-frame warning is logged; the "too little text to
-measure, using the fallback scale" warning is not, and is not visible anywhere).
+measure, using the fallback scale" warning is not, and is not visible anywhere). Every press
+also logs the reason behind its size, on the same line as `DISPLAYn -> N file(s)`: the
+text-safe scale with the smallest text that set it (with an example of its words), and
+"output N image(s) at x... = T tokens". These are the same two pieces `winshot -v` prints,
+joined on one log line (`ClaudePlan::reason`), so a surprising tile count can be explained
+from the log alone.
 
 **When a press fails.** It logs, beeps and the daemon carries on. A panic is caught per press
 (and logged by a panic hook, since stderr is lost); a failed grab is retried once with a new D3D
