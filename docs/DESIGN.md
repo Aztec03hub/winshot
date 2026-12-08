@@ -486,9 +486,18 @@ bracket, underscore or Q tail adds only a few thin rows.
 | digits with slashes | 19 | 17 | 1.12 | 13.1 | 17.0 |
 | plain caps (no stretching mark) | 17-19 | 17-18 | 1.00-1.06 | box / 0.90 | same |
 
+Three guards refuse a measurement that can't be the capitals: it is dropped when the body
+run covers every ink row (a measured line always has a mark sticking out past the
+capitals), and when more than half of the rect's pixels are ink. In review, a selection
+highlight, an inverted word or a cell fill made the whole rect read as capitals, 1.5x too
+tall, which is the dangerous direction. The third guard is the clamp below.
+
 The line's real height is then ink / 0.90 (digits: ink / 1.0), clamped between the old
-estimate (box / 1.45 or 1.2) and what the same box would get as plain capitals, so a bad
-measurement can't push it below today's value or above the plain-caps value. 1.45 and 1.2
+estimate (box / 1.45 or 1.2) and box / (plain ratio x 1.10): a stretched line's box is at
+least 1.10x its capitals (measured 1.11 to 1.24), so a bad measurement can't push it below
+today's value or above that bound. Known and accepted: an underscore or underline that
+touches the baseline joins the body (measured 18 for 16 px capitals in a probe); the 1.10
+bound limits that to box / 1.10. 1.45 and 1.2
 stay as the lower bound and as the estimate for lines too short to measure. `--dump-text`
 shows `[ink N]` on each measured line. Unmeasured: this is one frame, one UI font family
 and the dark and light themes of one app, and no Claude read-back run was done on the

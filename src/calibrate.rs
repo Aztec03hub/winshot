@@ -187,13 +187,13 @@ impl Line {
     /// The line's estimated rendered height in its shape's threshold units: its box over
     /// the largest ratio that could apply, or, when the ink was measured on a stretched
     /// Caps/Digits line, the ink over the plain ratio, never below the box estimate and
-    /// never above what the same box would get as plain capitals.
+    /// never above box / (plain ratio * `INK_MIN_STRETCH`).
     pub fn real(&self) -> f64 {
         let shape = Shape::of(&self.words);
         let ratio = shape.ocr_ratio(&self.words);
         let boxed = self.h as f64 / ratio;
         match (self.ink, shape.plain_ratio()) {
-            (Some(ink), Some(plain)) if ratio > plain => (ink as f64 / plain).clamp(boxed, self.h as f64 / plain),
+            (Some(ink), Some(plain)) if ratio > plain => (ink as f64 / plain).clamp(boxed, self.h as f64 / (plain * INK_MIN_STRETCH)),
             _ => boxed,
         }
     }
@@ -208,6 +208,10 @@ const INK_PIXEL: f32 = 0.3;
 const INK_BODY_ROW: f32 = 0.65;
 /// A line needs at least this many letters/digits to be measured: a row profile of one or two glyphs is noise.
 const INK_MIN_CHARS: usize = 6;
+/// More than this fraction of the rect's pixels being ink means a fill, not text.
+const INK_MAX_COVER: f32 = 0.5;
+/// A stretched line's box is at least this many times its capitals (measured 1.11 to 1.24), so capitals are never taller than box / (plain * this).
+const INK_MIN_STRETCH: f64 = 1.10;
 
 /// Rows in the tallest unbroken band of "body" ink inside `rect` (x, y, w, h) of `f`:
 /// the capitals' or digits' own height, without the few-pixel rows that a comma, quote,
@@ -245,6 +249,10 @@ fn ink_height(f: &Frame, rect: (f32, f32, f32, f32)) -> Option<f32> {
     }
     let cut = INK_PIXEL * dmax as f32;
     let rows: Vec<usize> = (y0..y1).map(|cy| (x0..x1).filter(|&cx| diff(cx, cy) as f32 > cut).count()).collect();
+    // Text strokes cover well under half of their box; more than half is a fill or highlight.
+    if rows.iter().sum::<usize>() as f32 > INK_MAX_COVER * ((x1 - x0) * (y1 - y0)) as f32 {
+        return None;
+    }
     let mut nz: Vec<usize> = rows.iter().copied().filter(|&n| n > 0).collect();
     if nz.is_empty() {
         return None;
@@ -256,7 +264,10 @@ fn ink_height(f: &Frame, rect: (f32, f32, f32, f32)) -> Option<f32> {
         run = if n as f32 >= INK_BODY_ROW * m as f32 && n > 0 { run + 1 } else { 0 };
         best = best.max(run);
     }
-    (best >= 3).then_some(best as f32)
+    // Only lines with a mark that sticks out past the capitals are measured, so a true
+    // measurement always leaves at least one ink row outside the body; a band that
+    // swallows every ink row is a fill, a highlight or a border.
+    (best >= 3 && best < nz.len()).then_some(best as f32)
 }
 
 /// Whether a line is worth measuring on the pixels: Caps or Digits that today get a
@@ -1039,6 +1050,37 @@ mod tests {
     }
 
     #[test]
+    fn ink_height_refuses_a_highlight_a_fill_and_an_inverted_word() {
+        // Letters 16 rows tall (rows 4..20) in a 24 row rect, with a comma below.
+        let base = || letters(&[]);
+        let whole = (0.0, 0.0, 120.0, 24.0);
+        let with = |extra: (u32, u32, u32, u32), fg: [u8; 3]| {
+            let mut f = glyph_frame(120, 24, [255; 3], [20; 3], &base());
+            let g = glyph_frame(120, 24, [255; 3], fg, &[extra]);
+            for y in extra.1..extra.1 + extra.3 {
+                for x in extra.0..extra.0 + extra.2 {
+                    let i = (y * 120 + x) as usize * 3;
+                    f.rgb[i..i + 3].copy_from_slice(&g.rgb[i..i + 3]);
+                }
+            }
+            f
+        };
+        assert_eq!(ink_height(&with((0, 0, 40, 24), [255, 230, 0]), whole), None, "highlight over a third of the width");
+        assert_eq!(ink_height(&with((0, 0, 72, 24), [60, 120, 255]), whole), None, "fill band over 60% of the width");
+        // Inverted word: a dark block with its letters knocked out in the background colour.
+        let mut inv = with((28, 0, 44, 24), [20, 20, 20]);
+        for (x, y, w, h) in [(32, 4, 3, 16), (39, 4, 3, 16), (32, 4, 10, 1), (46, 4, 3, 16), (53, 4, 3, 16), (46, 4, 10, 1), (60, 4, 3, 16), (67, 4, 3, 16), (60, 4, 10, 1)] {
+            for yy in y..y + h {
+                for xx in x..x + w {
+                    let i = (yy * 120 + xx) as usize * 3;
+                    inv.rgb[i..i + 3].copy_from_slice(&[255; 3]);
+                }
+            }
+        }
+        assert_eq!(ink_height(&inv, whole), None, "an inverted word, full height");
+    }
+
+    #[test]
     fn ink_height_is_none_without_contrast_or_rows() {
         let flat = glyph_frame(120, 40, [200; 3], [200; 3], &[]);
         assert_eq!(ink_height(&flat, (0.0, 0.0, 120.0, 40.0)), None);
@@ -1053,7 +1095,12 @@ mod tests {
         l.ink = Some(17.0);
         assert!((l.real() - 17.0 / 0.9).abs() < 1e-9);
         l.ink = Some(40.0);
-        assert!((l.real() - 21.0 / 0.9).abs() < 1e-9, "garbage high clamps to the plain-caps estimate");
+        assert!((l.real() - 21.0 / (0.9 * 1.10)).abs() < 1e-9, "garbage high clamps to box / (0.90 * 1.10)");
+        l.ink = Some(20.0);
+        assert!((l.real() - 21.0 / (0.9 * 1.10)).abs() < 1e-9, "an ink too close to the box clamps too");
+        let mut c = line(20.0, "ORDER_TOTAL, SHIP_DATE");
+        c.ink = Some(18.0);
+        assert!((c.real() - 20.0).abs() < 1e-9, "min(20.0, 20.2)");
         l.ink = Some(5.0);
         assert!((l.real() - 21.0 / 1.45).abs() < 1e-9, "garbage low clamps to today's estimate");
         let mut plain = line(18.0, "PLAIN CAPS");
