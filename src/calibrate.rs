@@ -111,9 +111,18 @@ impl Shape {
             Shape::Text => text_box_ratio(words),
             Shape::Caps if others_stretch => 1.45,
             Shape::Caps if stretched => UNDERSCORE_CAPS_RATIO,
-            Shape::Caps => 0.90,
             Shape::Digits if stretched => 1.45,
-            Shape::Digits => 1.0,
+            Shape::Caps | Shape::Digits => self.plain_ratio().unwrap_or(1.0),
+        }
+    }
+
+    /// The OCR box ratio of a line with no stretching mark; None for Text, whose ratio
+    /// depends on its letters (`text_box_ratio`).
+    fn plain_ratio(self) -> Option<f64> {
+        match self {
+            Shape::Text => None,
+            Shape::Caps => Some(0.90),
+            Shape::Digits => Some(1.0),
         }
     }
 }
@@ -163,6 +172,8 @@ pub struct Line {
     pub rect: (f32, f32, f32, f32),
     /// Each word's own box (x, y, w, h), parallel to `words`; empty in hand-built lines.
     pub wr: Vec<(f32, f32, f32, f32)>,
+    /// Rows of the line's main body of ink (capital or digit height), measured on the pixels; None when not measured.
+    pub ink: Option<f32>,
 }
 
 impl Line {
@@ -170,8 +181,101 @@ impl Line {
     fn from_words(words: Vec<String>, wr: Vec<(f32, f32, f32, f32)>) -> Line {
         let h = wr.iter().map(|r| r.3).fold(0.0, f32::max);
         let (x0, y0, x1, y1) = wr.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |a, r| (a.0.min(r.0), a.1.min(r.1), a.2.max(r.0 + r.2), a.3.max(r.1 + r.3)));
-        Line { h, words, rect: (x0, y0, x1 - x0, y1 - y0), wr }
+        Line { h, words, rect: (x0, y0, x1 - x0, y1 - y0), wr, ink: None }
     }
+
+    /// The line's estimated rendered height in its shape's threshold units: its box over
+    /// the largest ratio that could apply, or, when the ink was measured on a stretched
+    /// Caps/Digits line, the ink over the plain ratio, never below the box estimate and
+    /// never above box / (plain ratio * `INK_MIN_STRETCH`).
+    pub fn real(&self) -> f64 {
+        let shape = Shape::of(&self.words);
+        let ratio = shape.ocr_ratio(&self.words);
+        let boxed = self.h as f64 / ratio;
+        match (self.ink, shape.plain_ratio()) {
+            (Some(ink), Some(plain)) if ratio > plain => (ink as f64 / plain).clamp(boxed, self.h as f64 / (plain * INK_MIN_STRETCH)),
+            _ => boxed,
+        }
+    }
+}
+
+/// Pixels this far from the background (per channel, 0-255) at the strongest are text; below that the rect has no contrast.
+const INK_CONTRAST_MIN: i32 = 24;
+/// A pixel is ink when its difference from the background exceeds this fraction of the strongest difference.
+const INK_PIXEL: f32 = 0.3;
+/// A row is body ink when its ink count is at least this fraction of the median non-empty row.
+/// The prototype gave identical results at 0.5, 0.6 and 0.7 and broke at 0.8; too high can only shorten the band, the safe direction.
+const INK_BODY_ROW: f32 = 0.65;
+/// A line needs at least this many letters/digits to be measured: a row profile of one or two glyphs is noise.
+const INK_MIN_CHARS: usize = 6;
+/// More than this fraction of the rect's pixels being ink means a fill, not text.
+const INK_MAX_COVER: f32 = 0.5;
+/// A stretched line's box is at least this many times its capitals (measured 1.11 to 1.24), so capitals are never taller than box / (plain * this).
+const INK_MIN_STRETCH: f64 = 1.10;
+
+/// Rows in the tallest unbroken band of "body" ink inside `rect` (x, y, w, h) of `f`:
+/// the capitals' or digits' own height, without the few-pixel rows that a comma, quote,
+/// bracket, underscore, Q tail or accent adds above or below. None when it can't tell.
+fn ink_height(f: &Frame, rect: (f32, f32, f32, f32)) -> Option<f32> {
+    let (x, y, w, h) = rect;
+    let x0 = (x.floor().max(0.0) as u32).min(f.w);
+    let y0 = (y.floor().max(0.0) as u32).min(f.h);
+    let x1 = ((x + w).ceil().max(0.0) as u32).min(f.w);
+    let y1 = ((y + h).ceil().max(0.0) as u32).min(f.h);
+    if x1 < x0 + 3 || y1 < y0 + 3 {
+        return None;
+    }
+    let px = |cx: u32, cy: u32| {
+        let i = (cy * f.w + cx) as usize * 3;
+        [f.rgb[i] as i32, f.rgb[i + 1] as i32, f.rgb[i + 2] as i32]
+    };
+    let mut chan: [Vec<i32>; 3] = Default::default();
+    for cy in y0..y1 {
+        for cx in x0..x1 {
+            for (c, v) in chan.iter_mut().zip(px(cx, cy)) {
+                c.push(v);
+            }
+        }
+    }
+    let mut bg = [0i32; 3];
+    for (b, c) in bg.iter_mut().zip(chan.iter_mut()) {
+        c.sort_unstable();
+        *b = c[c.len() / 2];
+    }
+    let diff = |cx: u32, cy: u32| px(cx, cy).iter().zip(bg).map(|(v, b)| (v - b).abs()).max().unwrap_or(0);
+    let dmax = (y0..y1).flat_map(|cy| (x0..x1).map(move |cx| (cx, cy))).map(|(cx, cy)| diff(cx, cy)).max().unwrap_or(0);
+    if dmax < INK_CONTRAST_MIN {
+        return None;
+    }
+    let cut = INK_PIXEL * dmax as f32;
+    let rows: Vec<usize> = (y0..y1).map(|cy| (x0..x1).filter(|&cx| diff(cx, cy) as f32 > cut).count()).collect();
+    // Text strokes cover well under half of their box; more than half is a fill or highlight.
+    if rows.iter().sum::<usize>() as f32 > INK_MAX_COVER * ((x1 - x0) * (y1 - y0)) as f32 {
+        return None;
+    }
+    let mut nz: Vec<usize> = rows.iter().copied().filter(|&n| n > 0).collect();
+    if nz.is_empty() {
+        return None;
+    }
+    nz.sort_unstable();
+    let m = nz[nz.len() / 2];
+    let (mut best, mut run) = (0, 0);
+    for &n in &rows {
+        run = if n as f32 >= INK_BODY_ROW * m as f32 && n > 0 { run + 1 } else { 0 };
+        best = best.max(run);
+    }
+    // Only lines with a mark that sticks out past the capitals are measured, so a true
+    // measurement always leaves at least one ink row outside the body; a band that
+    // swallows every ink row is a fill, a highlight or a border.
+    (best >= 3 && best < nz.len()).then_some(best as f32)
+}
+
+/// Whether a line is worth measuring on the pixels: Caps or Digits that today get a
+/// stretched ratio (1.45 or 1.2) and hold at least `INK_MIN_CHARS` letters or digits.
+fn needs_ink(words: &[String]) -> bool {
+    let shape = Shape::of(words);
+    let chars = words.iter().flat_map(|w| w.chars()).filter(|c| c.is_alphanumeric()).count();
+    shape.plain_ratio().is_some_and(|plain| shape.ocr_ratio(words) > plain) && chars >= INK_MIN_CHARS
 }
 
 /// The smallest text size with real content.
@@ -256,8 +360,8 @@ pub fn dump(f: &Frame) -> Result<()> {
     for l in &lines {
         let (x, y, w, h) = l.rect;
         let shape = Shape::of(&l.words);
-        let real = l.h as f64 / shape.ocr_ratio(&l.words);
-        println!("{:>5.1} {:>5.1} {:<6} {:>5.0},{:<5.0} {:>5.0}x{:<4.0} {}", l.h, real, format!("{:?}", shape), x, y, w, h, l.words.join(" "));
+        let ink = l.ink.map(|i| format!(" [ink {i}]")).unwrap_or_default();
+        println!("{:>5.1} {:>5.1} {:<6} {:>5.0},{:<5.0} {:>5.0}x{:<4.0} {}{}", l.h, l.real(), format!("{:?}", shape), x, y, w, h, l.words.join(" "), ink);
         if l.wr.len() > 1 {
             println!("      word heights: {}", l.words.iter().zip(&l.wr).map(|(t, r)| format!("{t}={:.0}", r.3)).collect::<Vec<_>>().join(" "));
         }
@@ -343,7 +447,7 @@ pub fn repeated_badges(lines: &[Line]) -> Vec<Line> {
     let Some(next) = raw_groups(&rest).iter().map(|g| g.1.h as f64).reduce(f64::min) else { return lines.to_vec() };
     let icon_sized = |l: &Line| {
         let shape = Shape::of(&l.words);
-        let real = l.h as f64 / shape.ocr_ratio(&l.words);
+        let real = l.real();
         // `next` went through f32 in `SmallText::h`, so allow 0.1% for rounding at the edge.
         real <= next * BADGE_MAX_VS_TEXT * 1.001 && real <= shape.safe_px() * BADGE_MAX_VS_SAFE
     };
@@ -367,7 +471,7 @@ fn raw_groups(lines: &[Line]) -> Vec<(f64, SmallText, Shape)> {
         let group: Vec<Line> = lines
             .iter()
             .filter(|l| Shape::of(&l.words) == shape)
-            .map(|l| Line { h: (l.h as f64 / shape.ocr_ratio(&l.words)) as f32, ..l.clone() })
+            .map(|l| Line { h: l.real() as f32, ..l.clone() })
             .collect();
         let Some(small) = smallest_text(&group) else { continue };
         let need = (shape.safe_px() / small.h as f64).clamp(MIN_SCALE, 1.0);
@@ -478,7 +582,9 @@ fn ocr_band(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
             wr.push((r.X, r.Y, r.Width, r.Height));
         }
         if !words.is_empty() {
-            out.push(Line { h, words, rect: (x0, y0, x1 - x0, y1 - y0), wr });
+            let rect = (x0, y0, x1 - x0, y1 - y0);
+            let ink = if needs_ink(&words) { ink_height(f, rect) } else { None };
+            out.push(Line { h, words, rect, wr, ink });
         }
     }
     Ok(out)
@@ -539,7 +645,7 @@ mod tests {
     }
 
     fn line(h: f32, text: &str) -> Line {
-        Line { h, words: text.split(' ').map(String::from).collect(), rect: (0.0, 0.0, 0.0, 0.0), wr: vec![] }
+        Line { h, words: text.split(' ').map(String::from).collect(), rect: (0.0, 0.0, 0.0, 0.0), wr: vec![], ink: None }
     }
 
     #[test]
@@ -902,6 +1008,133 @@ mod tests {
         lines.extend((0..2).map(|i| boxed(60.0 + 40.0 * i as f32, 100.0, &[("SQL", 11.0), ("name-one.sql", 20.0), ("SQL", 11.0), ("name-two.sql", 20.0)])));
         lines.extend(body_lines());
         assert_eq!(repeated_badges(&lines).len(), lines.len(), "3 lines in all, under 5");
+    }
+
+    /// A frame of `bg` with `fg` rectangles (x, y, w, h).
+    fn glyph_frame(w: u32, h: u32, bg: [u8; 3], fg: [u8; 3], rects: &[(u32, u32, u32, u32)]) -> Frame {
+        let mut rgb: Vec<u8> = (0..w * h).flat_map(|_| bg).collect();
+        for &(rx, ry, rw, rh) in rects {
+            for y in ry..(ry + rh).min(h) {
+                for x in rx..(rx + rw).min(w) {
+                    let i = (y * w + x) as usize * 3;
+                    rgb[i..i + 3].copy_from_slice(&fg);
+                }
+            }
+        }
+        Frame { w, h, rgb }
+    }
+
+    /// 8 letters (two 3 px stems and a top bar) on rows 4..20, a comma hanging to row 24
+    /// and a bracket from row 0.
+    fn letters(extra: &[(u32, u32, u32, u32)]) -> Vec<(u32, u32, u32, u32)> {
+        let mut r = vec![(100, 0, 2, 24), (110, 20, 2, 4)];
+        for i in 0..8 {
+            let x = 4 + 14 * i;
+            r.extend([(x, 4, 3, 16), (x + 7, 4, 3, 16), (x, 4, 10, 1)]);
+        }
+        r.extend_from_slice(extra);
+        r
+    }
+
+    #[test]
+    fn ink_height_is_the_capitals_not_the_commas_and_brackets() {
+        let whole = (0.0, 0.0, 120.0, 40.0);
+        let f = glyph_frame(120, 40, [255; 3], [20; 3], &letters(&[]));
+        assert_eq!(ink_height(&f, whole), Some(16.0));
+        // An underscore two rows under the baseline, between letters.
+        let f = glyph_frame(120, 40, [255; 3], [20; 3], &letters(&[(14, 22, 10, 2)]));
+        assert_eq!(ink_height(&f, whole), Some(16.0));
+        // Light on dark gives the same.
+        let f = glyph_frame(120, 40, [20; 3], [255; 3], &letters(&[(14, 22, 10, 2)]));
+        assert_eq!(ink_height(&f, whole), Some(16.0));
+    }
+
+    #[test]
+    fn ink_height_refuses_a_highlight_a_fill_and_an_inverted_word() {
+        // Letters 16 rows tall (rows 4..20) in a 24 row rect, with a comma below.
+        let base = || letters(&[]);
+        let whole = (0.0, 0.0, 120.0, 24.0);
+        let with = |extra: (u32, u32, u32, u32), fg: [u8; 3]| {
+            let mut f = glyph_frame(120, 24, [255; 3], [20; 3], &base());
+            let g = glyph_frame(120, 24, [255; 3], fg, &[extra]);
+            for y in extra.1..extra.1 + extra.3 {
+                for x in extra.0..extra.0 + extra.2 {
+                    let i = (y * 120 + x) as usize * 3;
+                    f.rgb[i..i + 3].copy_from_slice(&g.rgb[i..i + 3]);
+                }
+            }
+            f
+        };
+        assert_eq!(ink_height(&with((0, 0, 40, 24), [255, 230, 0]), whole), None, "highlight over a third of the width");
+        assert_eq!(ink_height(&with((0, 0, 72, 24), [60, 120, 255]), whole), None, "fill band over 60% of the width");
+        // Inverted word: a dark block with its letters knocked out in the background colour.
+        let mut inv = with((28, 0, 44, 24), [20, 20, 20]);
+        for (x, y, w, h) in [(32, 4, 3, 16), (39, 4, 3, 16), (32, 4, 10, 1), (46, 4, 3, 16), (53, 4, 3, 16), (46, 4, 10, 1), (60, 4, 3, 16), (67, 4, 3, 16), (60, 4, 10, 1)] {
+            for yy in y..y + h {
+                for xx in x..x + w {
+                    let i = (yy * 120 + xx) as usize * 3;
+                    inv.rgb[i..i + 3].copy_from_slice(&[255; 3]);
+                }
+            }
+        }
+        assert_eq!(ink_height(&inv, whole), None, "an inverted word, full height");
+    }
+
+    #[test]
+    fn ink_height_is_none_without_contrast_or_rows() {
+        let flat = glyph_frame(120, 40, [200; 3], [200; 3], &[]);
+        assert_eq!(ink_height(&flat, (0.0, 0.0, 120.0, 40.0)), None);
+        let f = glyph_frame(120, 40, [255; 3], [20; 3], &letters(&[]));
+        assert_eq!(ink_height(&f, (0.0, 4.0, 120.0, 2.0)), None);
+    }
+
+    #[test]
+    fn real_uses_the_ink_for_stretched_lines_only_and_clamps_it() {
+        let mut l = line(21.0, "ORDER_TOTAL, SHIP_DATE");
+        assert!((l.real() - 21.0 / 1.45).abs() < 1e-9, "no ink: today's estimate");
+        l.ink = Some(17.0);
+        assert!((l.real() - 17.0 / 0.9).abs() < 1e-9);
+        l.ink = Some(40.0);
+        assert!((l.real() - 21.0 / (0.9 * 1.10)).abs() < 1e-9, "garbage high clamps to box / (0.90 * 1.10)");
+        l.ink = Some(20.0);
+        assert!((l.real() - 21.0 / (0.9 * 1.10)).abs() < 1e-9, "an ink too close to the box clamps too");
+        let mut c = line(20.0, "ORDER_TOTAL, SHIP_DATE");
+        c.ink = Some(18.0);
+        assert!((c.real() - 20.0).abs() < 1e-9, "min(20.0, 20.2)");
+        l.ink = Some(5.0);
+        assert!((l.real() - 21.0 / 1.45).abs() < 1e-9, "garbage low clamps to today's estimate");
+        let mut plain = line(18.0, "PLAIN CAPS");
+        plain.ink = Some(10.0);
+        assert!((plain.real() - 18.0 / 0.9).abs() < 1e-9, "plain caps ignore the ink");
+        let mut text = line(20.0, "some text, here");
+        text.ink = Some(10.0);
+        assert_eq!(text.real(), 20.0 / text_box_ratio(&text.words));
+    }
+
+    #[test]
+    fn needs_ink_is_for_long_stretched_caps_and_digits() {
+        let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert!(needs_ink(&w("ORDER_TOTAL,")));
+        assert!(!needs_ink(&w("SQL")), "3 characters");
+        assert!(!needs_ink(&w("PLAIN CAPS")), "not stretched");
+        assert!(!needs_ink(&w("some lowercase line, here")));
+        assert!(needs_ink(&w("12/08/2026")));
+    }
+
+    #[test]
+    fn measured_ink_keeps_a_caps_screen_to_one_image() {
+        let build = |ink: Option<f32>| {
+            let mut lines: Vec<Line> = (0..18).map(|_| line(11.0, "SQL")).collect();
+            lines.extend((0..3).map(|_| Line { ink, ..line(18.0, "'ORDER_TOTAL',") }));
+            lines.extend((0..18).map(|_| line(20.0, "const file_name = line.split(here)")));
+            lines
+        };
+        let (s, small, _) = shape_scale(&build(Some(16.0))).unwrap();
+        assert!(s <= 0.548, "{s}");
+        assert!(small.words.iter().all(|w| w != "SQL"), "the badges are dropped");
+        let (s, small, _) = shape_scale(&build(None)).unwrap();
+        assert!(s > 0.548, "today's failure: {s}");
+        assert!(small.words.iter().any(|w| w == "SQL"), "the badge binds");
     }
 
     #[test]
