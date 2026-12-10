@@ -5,6 +5,7 @@ mod encode;
 mod fx;
 mod frame;
 mod hotkey;
+mod record;
 mod set;
 mod tile;
 
