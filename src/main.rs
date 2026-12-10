@@ -4,6 +4,7 @@ mod diff;
 mod encode;
 mod fx;
 mod hotkey;
+mod record;
 mod set;
 mod tile;
 
