@@ -268,20 +268,27 @@ fn run_replay(files: &[PathBuf], jitter: bool) -> Result<()> {
     let shot = <Cli as Parser>::parse_from(["winshot"]).shot;
     // Records whose image count flips at 1 px, 2 px, 3 px, 4 px, and ones that hold past 4.
     let mut flips = [0usize; 5];
+    let mut too_little = 0;
     for p in files {
         let text = std::fs::read_to_string(p).with_context(|| p.display().to_string())?;
         let rec = record::Record::parse(&text).with_context(|| p.display().to_string())?;
         let (line, margin) = replay_line(&rec, jitter, &shot)?;
-        if let Some(m) = margin {
-            flips[m - 1] += 1;
+        match margin {
+            Some(0) => too_little += 1,
+            Some(m) => flips[m - 1] += 1,
+            None => {}
         }
         println!("{}: {line}", p.file_name().unwrap_or_default().to_string_lossy());
     }
     if jitter {
-        let [a, b, c, d, e] = flips;
-        println!("{} record(s); flips at 1 px: {a}, 2 px: {b}, 3 px: {c}, 4 px: {d}, over 4 px: {e}", files.len());
+        println!("{}", replay_summary(files.len(), flips, too_little));
     }
     Ok(())
+}
+
+/// The jitter summary line: the buckets sum to the record count.
+fn replay_summary(n: usize, [a, b, c, d, e]: [usize; 5], too_little: usize) -> String {
+    format!("{n} record(s); flips at 1 px: {a}, 2 px: {b}, 3 px: {c}, 4 px: {d}, over 4 px: {e}, too little text: {too_little}")
 }
 
 /// The scale and image count a record's lines give: the strict scale, or the relaxed one
@@ -300,11 +307,12 @@ fn replay_one(rec: &record::Record, jitter: bool, o: &Shot) -> Result<String> {
 }
 
 /// `replay_one`'s text, plus the margin in whole px (1..=4, or 5 for "over 4 px") when `jitter`
-/// is on and the record has enough text to measure.
+/// is on and the record has enough text to measure; `Some(0)` marks a record with too little
+/// text, so the summary can count it.
 fn replay_line(rec: &record::Record, jitter: bool, o: &Shot) -> Result<(String, Option<usize>)> {
     // One black frame per record: it's 27 MB at 3840x2400, so it's not rebuilt per jitter step.
     let f = Frame::black(rec.w, rec.h);
-    let Some((text, n)) = replay_count(rec, &f, o)? else { return Ok((format!("live: {} | replay: too little text", rec.live), None)) };
+    let Some((text, n)) = replay_count(rec, &f, o)? else { return Ok((format!("live: {} | replay: too little text", rec.live), Some(0))) };
     let mut out = format!("live: {} | replay: text-safe x{text:.3} -> {n} image(s)", rec.live);
     if !jitter {
         return Ok((out, None));
@@ -1005,6 +1013,33 @@ mod tests {
     fn the_failure_of_2026_12_10_is_one_image_with_a_margin_over_four_px() {
         let out = replay_one(&failure_record(true), true, &shot()).unwrap();
         assert!(out.contains("-> 1 image(s)") && out.ends_with("| margin: over 4 px"), "{out}");
+    }
+
+    /// The 2026-12-10 page, but with only 4 two-word "SQL SQL" icon lines (under the repeat
+    /// count of 5, so the badge rule can't drop them; 24 letters, so they form a Caps group
+    /// when nothing drops them). The frame flag is the only thing that keeps them out.
+    fn four_framed_icon_lines(framed: bool) -> Record {
+        let mut lines = many(100, rl(18.0, None, false, "select name from orders", false));
+        lines.extend(many(8, rl(18.0, Some(17.0), false, "'ALPHA_BETA' ;", true)));
+        lines.extend(many(4, rl(11.0, None, framed, "SQL SQL", true)));
+        rec(lines)
+    }
+
+    #[test]
+    fn the_frame_flag_alone_keeps_icon_lines_from_setting_the_strict_scale() {
+        let strict = |framed| {
+            let raw = four_framed_icon_lines(framed).lines.iter().map(calibrate::Line::from).collect();
+            calibrate::scale_of(raw).unwrap().scale
+        };
+        assert!(strict(true) <= 0.548, "framed: {}", strict(true));
+        assert!(strict(false) > 0.548, "unframed: {}", strict(false));
+    }
+
+    #[test]
+    fn replay_counts_every_record_in_one_bucket() {
+        let none = rec(vec![]);
+        assert_eq!(replay_line(&none, true, &shot()).unwrap(), ("live: test | replay: too little text".to_string(), Some(0)));
+        assert_eq!(replay_summary(10, [1, 2, 3, 0, 2], 2), "10 record(s); flips at 1 px: 1, 2 px: 2, 3 px: 3, 4 px: 0, over 4 px: 2, too little text: 2");
     }
 
     #[test]

@@ -333,11 +333,30 @@ fn line_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<
     got.get(got.len().checked_sub(1)? / 2).copied()
 }
 
-/// `line_ink` of a line that `needs_ink`, or of a Text line with enough letters (record only).
+/// `line_ink` of a line that `needs_ink`.
 fn measured_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<f32> {
-    let chars = words.iter().flat_map(|w| w.chars()).filter(|c| c.is_alphanumeric()).count();
-    // Text lines are read too, for the record only (`Line::real` ignores their ink).
-    (needs_ink(words) || (Shape::of(words) == Shape::Text && chars >= INK_MIN_CHARS)).then(|| line_ink(f, words, wr)).flatten()
+    needs_ink(words).then(|| line_ink(f, words, wr)).flatten()
+}
+
+/// At most this many lowercase lines get a pixel reading for the record: the ones with
+/// the smallest boxes, since they're the ones that can set the scale. (All ~200 lines
+/// cost about 125 ms on a 3840x2400 frame, measured 2026-12-10; 40 is about 25 ms.)
+const TEXT_INK_LINES: usize = 40;
+
+/// Gives the `TEXT_INK_LINES` smallest-box Text lines (at least `INK_MIN_CHARS` letters
+/// or digits, no reading yet) an ink reading. Record data only: no decision reads it.
+fn record_text_ink(f: &Frame, lines: &mut [Line]) {
+    let mut idx: Vec<usize> = (0..lines.len())
+        .filter(|&i| {
+            let l = &lines[i];
+            let chars = l.words.iter().flat_map(|w| w.chars()).filter(|c| c.is_alphanumeric()).count();
+            !l.framed && l.ink.is_none() && Shape::of(&l.words) == Shape::Text && chars >= INK_MIN_CHARS
+        })
+        .collect();
+    idx.sort_by(|&a, &b| lines[a].h.total_cmp(&lines[b].h)); // stable: ties keep OCR order
+    for &i in idx.iter().take(TEXT_INK_LINES) {
+        lines[i].ink = line_ink(f, &lines[i].words, &lines[i].wr);
+    }
 }
 
 /// The smallest text size with real content.
@@ -712,6 +731,7 @@ fn ocr_band(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
             out.push(Line { h, words, rect, wr, ink, framed });
         }
     }
+    record_text_ink(f, &mut out);
     Ok(out)
 }
 
@@ -1460,12 +1480,29 @@ mod tests {
     }
 
     #[test]
-    fn a_lowercase_line_gets_an_ink_reading_for_the_record() {
+    fn measured_ink_leaves_lowercase_to_record_text_ink() {
         let f = glyph_frame(120, 24, [255; 3], [20; 3], &thin_letters());
         let rect = (0.0, 0.0, 120.0, 24.0);
-        let ink = measured_ink(&f, &words(&["ordertotal"]), &[rect]).expect("lowercase is read too");
-        assert!((3.0..=24.0).contains(&ink), "{ink}");
-        assert_eq!(measured_ink(&f, &words(&["abc"]), &[rect]), None, "under INK_MIN_CHARS");
+        assert_eq!(measured_ink(&f, &words(&["ordertotal"]), &[rect]), None);
+    }
+
+    #[test]
+    fn record_text_ink_reads_the_forty_smallest_lowercase_lines() {
+        let f = glyph_frame(120, 24, [255; 3], [20; 3], &thin_letters());
+        let rect = (0.0, 0.0, 120.0, 24.0);
+        // 50 lowercase lines with distinct heights 10..59, in a scrambled order.
+        let mut lines: Vec<Line> = (0..50u32)
+            .map(|i| Line { wr: vec![rect], ..line(10.0 + ((i * 7) % 50) as f32, "ordertotal") })
+            .collect();
+        lines.push(Line { wr: vec![rect], ..line(5.0, "ORDER_TOTAL,") }); // Caps: left alone
+        lines.push(Line { wr: vec![rect], ..line(5.0, "abc") }); // under INK_MIN_CHARS
+        lines.push(Line { wr: vec![rect], framed: true, ..line(5.0, "ordertotal") }); // framed
+        record_text_ink(&f, &mut lines);
+        let mut read: Vec<f32> = lines[..50].iter().filter(|l| l.ink.is_some()).map(|l| l.h).collect();
+        read.sort_by(f32::total_cmp);
+        assert_eq!(read, (10..50).map(|h| h as f32).collect::<Vec<_>>(), "the 40 smallest by h");
+        assert!(lines[..50].iter().filter(|l| l.ink.is_some()).all(|l| (3.0..=24.0).contains(&l.ink.unwrap())));
+        assert!(lines[50..].iter().all(|l| l.ink.is_none()));
     }
 
     #[test]
