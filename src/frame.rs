@@ -1,4 +1,3 @@
-#![allow(dead_code)] // nothing calls `framed` yet; a later unit wires it and removes this line
 
 //! Icon frame fingerprint (design section 3a): is a short word sitting inside a small
 //! file-icon frame? Pure pixel work, no OCR.

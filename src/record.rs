@@ -1,4 +1,3 @@
-#![allow(dead_code)] // a later unit wires this module in and removes the allow
 //! The sizing record: a small text file holding what one sizing decision was made from.
 //!
 //! After a capture, winshot saves every OCR line's boxes, its ink reading, whether its first

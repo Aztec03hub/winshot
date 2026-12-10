@@ -183,6 +183,10 @@ winshot hotkey --status                # running / not running
 winshot hotkey --stop
 ```
 
+Each press (and any capture with `--record`) also saves a sizing record to
+`%LOCALAPPDATA%\winshot\records`: box sizes and masked text, no pixels, newest 200 kept.
+`winshot replay <files> [--jitter]` recomputes the sizing decision from them.
+
 Starting it again while it runs does nothing (stop it first to change options). A press that
 fails is written to `%LOCALAPPDATA%\winshot\hotkey.log` and beeps; the hotkey keeps running. The
 combination is taken **from every program**: `` ctrl+` `` also opens the console in Sublime Text

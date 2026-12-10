@@ -79,6 +79,9 @@ already fit at full size.
   `<date>_<time>_<ms>-<window title>.png`; clipboard gets image, path text and file list.
 - Log: `%LOCALAPPDATA%\winshot\hotkey.log` (`winshot hotkey --log`), it starts over once past 256 KiB. It
   records errors, the RDP hook install/removal and counts of key events, never which keys.
+- Records: each press (and any capture with `--record`) saves a sizing record to
+  `%LOCALAPPDATA%\winshot\records` (box sizes and masked text, no pixels, newest 200 kept).
+  `winshot replay <files> [--jitter]` recomputes the decision from them.
 - Calibration cache: `%LOCALAPPDATA%\winshot\calibration.toml` (`src/calibrate.rs:367`), used
   only by `--raw --scale auto`.
 - Autostart is the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value written by

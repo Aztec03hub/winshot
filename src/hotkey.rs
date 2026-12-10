@@ -468,6 +468,9 @@ fn grab(a: &HotkeyArgs, cap: &mut Option<Capturer>) -> Result<Grab> {
     Ok(Grab { frame, index: d.index, name: d.name.clone(), rect: d.rect, title, stamp })
 }
 
+/// How many sizing records to keep: the newest 200 presses, about 30 KB each.
+pub(crate) const RECORDS_KEPT: usize = 200;
+
 /// The slow half, in order on the worker: size it for Claude, save, clipboard.
 fn process(g: Grab, dir: &Path, hwnd: HWND) -> Result<()> {
     // The folder can vanish while the daemon runs (deleted, renamed, a drive that came back).
@@ -477,6 +480,12 @@ fn process(g: Grab, dir: &Path, hwnd: HWND) -> Result<()> {
     let name = g.name.clone();
     let job = crate::Job { frame: g.frame, displays: vec![g.index], rect: g.rect, label: g.name, suffix: None };
     let decided = crate::claude_plan(&shot, &ds, &crate::calibrate::load(), &job)?;
+    if let Some(rec) = &decided.record {
+        // A record that can't be saved must not cost the capture.
+        if let Err(e) = crate::record::save(&crate::record::dir(), &g.stamp, rec, RECORDS_KEPT) {
+            log(&format!("record not saved: {e:#}"));
+        }
+    }
     let (tiles, reason) = (decided.plan.tiles, decided.reason);
     let names = file_names(&unique_stem_at(dir, &g.stamp, &g.title), tiles.len());
     let mut paths = Vec::new();
@@ -516,7 +525,7 @@ fn focused(ds: &[Display]) -> Result<(&Display, String)> {
 /// `2026-10-09_10_48_16_417-<title>`: the file stem for one press, never one already in `dir`.
 /// Names are built by appending, never with `with_extension`, which would cut a title like
 /// "report.docx - Word" at its last dot.
-fn local_stamp() -> String {
+pub(crate) fn local_stamp() -> String {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     format!("{:04}-{:02}-{:02}_{:02}_{:02}_{:02}_{:03}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds)
 }

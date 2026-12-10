@@ -1,6 +1,6 @@
 # Design: stop the false two-image splits
 
-Status: PROPOSED 2026-12-10, waiting on Phil's review. No code until it's approved.
+Status: BUILT 2026-12-10 (approved by Phil, ASK-1557). Acceptance (section 3d) is still open.
 
 ## 1. The problem
 
@@ -161,15 +161,15 @@ Three run in parallel, each in its own file with its own tests:
 
 | Unit | What | File |
 |---|---|---|
-| U1 | `framed()` and its tests on drawn frames (icon, stacked digits, table cell, button, underline) | new `src/frame.rs` |
-| U2 | the height clamp in `Line::real()`, tests from today's numbers | `src/calibrate.rs` |
-| U3 | record writer and parser, `winshot replay`, `--jitter` | new `src/record.rs` |
+| U1 (done) | `framed()` and its tests on drawn frames (icon, stacked digits, table cell, button, underline) | new `src/frame.rs` |
+| U2 (done) | the height clamp in `Line::real()`, tests from today's numbers | `src/calibrate.rs` |
+| U3 (done) | record writer and parser, `winshot replay`, `--jitter` | new `src/record.rs` |
 
 Then one after them:
 
 | Unit | What |
 |---|---|
-| U4 | wiring: drop framed words after OCR, the no-split-on-a-guess pass, the log reason, the hotkey writes records |
+| U4 (done) | wiring: drop framed words after OCR, the no-split-on-a-guess pass, the log reason, the hotkey writes records |
 | U5 | fold this into `docs/DESIGN.md`, update the guide and handoff |
 
 Sonnet implementers on exact plans I write, a fresh Opus reviewer each round until nothing

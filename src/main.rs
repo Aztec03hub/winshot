@@ -52,6 +52,14 @@ enum Cmd {
         #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u32).range(10..=10000))]
         duration: u32,
     },
+    /// Recompute the sizing decision from saved records (no pixels needed)
+    Replay {
+        /// record files (%LOCALAPPDATA%\winshot\records\*.txt)
+        files: Vec<PathBuf>,
+        /// also move every OCR box height by -2..+2 px and report whether the image count changes
+        #[arg(long)]
+        jitter: bool,
+    },
     /// Compare two screenshots (or two folders of tiles) and list what changed
     Diff(diff::DiffArgs),
     /// Capture the "before" half of a named set (full frame, tiles, and the cuts to repeat)
@@ -171,6 +179,9 @@ struct Shot {
     /// print every OCR text line (height, shape, position, words) and exit (analysis)
     #[arg(long, hide = true)]
     dump_text: bool,
+    /// also save the sizing record (box sizes and masked text, no pixels) to %LOCALAPPDATA%\winshot\records
+    #[arg(long, conflicts_with = "raw")]
+    record: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -247,8 +258,57 @@ fn run() -> Result<()> {
         Some(Cmd::Hotkey(a)) => hotkey::run(a),
         Some(Cmd::Calibrate { display, from }) => run_calibrate(display, from),
         Some(Cmd::Fx { display, no_flash, no_sound, wav, duration }) => run_fx(display, no_flash, no_sound, wav, duration),
+        Some(Cmd::Replay { files, jitter }) => run_replay(&files, jitter),
         None => shoot(cli.shot),
     }
+}
+
+/// `winshot replay`: one line per record file, from the same code a live capture runs.
+fn run_replay(files: &[PathBuf], jitter: bool) -> Result<()> {
+    let shot = <Cli as Parser>::parse_from(["winshot"]).shot;
+    let mut unstable = 0;
+    for p in files {
+        let text = std::fs::read_to_string(p).with_context(|| p.display().to_string())?;
+        let rec = record::Record::parse(&text).with_context(|| p.display().to_string())?;
+        let line = replay_one(&rec, jitter, &shot)?;
+        unstable += line.ends_with("UNSTABLE") as usize;
+        println!("{}: {line}", p.file_name().unwrap_or_default().to_string_lossy());
+    }
+    if jitter {
+        println!("{} record(s), {unstable} unstable", files.len());
+    }
+    Ok(())
+}
+
+/// The scale and image count a record's lines give: the strict scale, or the relaxed one
+/// when it needs fewer images. None when there is too little text to measure.
+fn replay_count(rec: &record::Record, f: &Frame, o: &Shot) -> Result<Option<(f64, usize)>> {
+    let Some(v) = calibrate::scale_of(rec.lines.iter().map(calibrate::Line::from).collect()) else { return Ok(None) };
+    let (text, plan, _) = pick_plan(f, v.scale, v.relaxed, o)?;
+    Ok(Some((text, plan.tiles.len())))
+}
+
+/// One record's replay, without its file name: `live: ... | replay: text-safe x0.500 -> 1
+/// image(s)`, and with `jitter` the counts at each box-height shift, then STABLE or UNSTABLE.
+fn replay_one(rec: &record::Record, jitter: bool, o: &Shot) -> Result<String> {
+    // One black frame per record: it's 27 MB at 3840x2400, so it's not rebuilt per jitter step.
+    let f = Frame::black(rec.w, rec.h);
+    let Some((text, n)) = replay_count(rec, &f, o)? else { return Ok(format!("live: {} | replay: too little text", rec.live)) };
+    let mut out = format!("live: {} | replay: text-safe x{text:.3} -> {n} image(s)", rec.live);
+    if jitter {
+        let count = |r: record::Record| -> Result<usize> { Ok(replay_count(&r, &f, o)?.map_or(0, |c| c.1)) };
+        let mut counts = Vec::new();
+        for d in [-2.0, -1.0, 1.0, 2.0] {
+            counts.push((format!("{d:+}"), count(rec.jittered(d))?));
+        }
+        for d in [1.0, 2.0] {
+            counts.push((format!("alt{d}"), count(rec.jittered_alternating(d))?));
+        }
+        out += " | jitter ";
+        out += &counts.iter().map(|(k, c)| format!("{k}:{c}")).collect::<Vec<_>>().join(" ");
+        out += if counts.iter().all(|c| c.1 == n) { " STABLE" } else { " UNSTABLE" };
+    }
+    Ok(out)
 }
 
 fn list_displays() -> Result<()> {
@@ -493,7 +553,14 @@ fn shoot(o: Shot) -> Result<()> {
             }
         };
         if !o.raw {
-            let tiles = for_claude(&o, &ds, &calib, &job)?;
+            let decided = claude_plan(&o, &ds, &calib, &job)?;
+            if let (true, Some(rec)) = (o.record, &decided.record) {
+                let p = record::save(&record::dir(), &hotkey::local_stamp(), rec, hotkey::RECORDS_KEPT)?;
+                if o.verbose {
+                    eprintln!("record: {}", p.display());
+                }
+            }
+            let tiles = decided.plan.tiles;
             let n = tiles.len();
             if o.stdout && jobs_n > 1 {
                 bail!("this capture came out as {jobs_n} displays, which cannot all go to --stdout; pick one with --display, write files with -o, or use --raw for one lossless image");
@@ -586,19 +653,17 @@ fn emit(o: &Shot, format: Format, f: &Frame, path: &Path, label: &str) -> Result
     Ok(enc.bytes.len())
 }
 
-/// Claude's vision limits without losing text: measure the smallest text on this
-/// image, then fit the long edge, tiling instead of shrinking past legibility.
-fn for_claude(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<String, f64>, job: &Job) -> Result<Vec<Frame>> {
-    Ok(claude_plan(o, ds, calib, job)?.plan.tiles)
-}
-
-/// What `for_claude` decided, kept so a set can repeat it: the trim rect, the text-safe scale, the plan.
+/// Claude's vision limits without losing text: `claude_plan` measures the smallest text on
+/// this image, then fits the long edge, tiling instead of shrinking past legibility.
+/// What it decided, kept so a set can repeat it: the trim rect, the text-safe scale, the plan.
 struct ClaudePlan {
     trim: (u32, u32, u32, u32),
     text_scale: f64,
     plan: tile::Plan,
     /// The one-line why: the text-safe scale and what it produced. `-v` prints it, the hotkey logs it.
     reason: String,
+    /// What OCR measured, for `winshot replay`; None when the text wasn't measured.
+    record: Option<record::Record>,
 }
 
 fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<String, f64>, job: &Job) -> Result<ClaudePlan> {
@@ -612,10 +677,11 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
     // As-is baseline: what sending the untouched capture would cost and look like.
     let (bw, bh) = tile::fit_size(job.frame.w, job.frame.h, o.long_edge, o.tier);
     let fit = tile::fit_size(f.w, f.h, o.long_edge, o.tier).0 as f64 / f.w as f64;
-    let (text, how) = if let Some(s) = o.text_scale {
-        (s, "--text-scale".to_string())
+    // `measured` is Some only when OCR measured the text: the relaxed scale and the raw lines.
+    let (text, mut how, measured) = if let Some(s) = o.text_scale {
+        (s, "--text-scale".to_string(), None)
     } else if fit >= 1.0 && o.max_detail {
-        (1.0, "already fits, nothing to shrink".to_string())
+        (1.0, "already fits, nothing to shrink".to_string(), None)
     } else {
         match calibrate::text_scale(f)? {
             Some(v) => {
@@ -630,16 +696,20 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
                     shape.safe_px(),
                     shape
                 );
-                (v.scale, how)
+                (v.scale, how, Some((v.relaxed, v.lines)))
             }
             None => {
                 let s = auto_scale(ds, &job.displays, calib);
                 eprintln!("winshot: warning: {}: too little readable text to measure; using the calibrated or 1/DPI scale x{s:.3} instead", job.label);
-                (s, "too little readable text to measure; calibrated or 1/DPI fallback".into())
+                (s, "too little readable text to measure; calibrated or 1/DPI fallback".into(), None)
             }
         }
     };
-    let plan = tile::plan(f, text, o.long_edge, o.tier, !o.max_detail, o.filter)?;
+    let (text, plan, relaxed_used) = pick_plan(f, text, measured.as_ref().and_then(|m| m.0), o)?;
+    if relaxed_used {
+        let k = measured.iter().flat_map(|m| &m.1).filter(|l| l.guessed()).count();
+        how += &format!("; {k} guessed line(s) (too short to measure) weren't allowed to force another image");
+    }
     let n = plan.tiles.len();
     let tokens: u32 = plan.tiles.iter().map(|t| tile::billed(t.w, t.h)).sum();
     let blank = plan.seams.iter().filter(|&&b| b).count();
@@ -663,7 +733,29 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
     if n > 8 {
         eprintln!("winshot: note: {n} images, ~{tokens} tokens for Claude to read; consider capturing less");
     }
-    Ok(ClaudePlan { trim: (tx, ty, tw, th), text_scale: text, plan, reason: format!("{safe}; {output}") })
+    // The live line holds no screen text: `how` and `reason` quote words, so they stay out.
+    let record = measured.map(|(_, lines)| record::Record {
+        w: f.w,
+        h: f.h,
+        live: format!("text-safe x{text:.3} -> {n} image(s) at x{:.3}{}", plan.scale, if relaxed_used { " (guesses relaxed)" } else { "" }),
+        lines: lines.iter().map(record::RecLine::from).collect(),
+    });
+    Ok(ClaudePlan { trim: (tx, ty, tw, th), text_scale: text, plan, reason: format!("{safe}; {output}"), record })
+}
+
+/// The plan to use: the strict one, unless it needs more than one image and the relaxed
+/// scale (guessed lines at plain height) needs fewer. Returns (scale used, plan, relaxed used).
+fn pick_plan(f: &Frame, strict: f64, relaxed: Option<f64>, o: &Shot) -> Result<(f64, tile::Plan, bool)> {
+    let plan = tile::plan(f, strict, o.long_edge, o.tier, !o.max_detail, o.filter)?;
+    if plan.tiles.len() > 1 {
+        if let Some(r) = relaxed {
+            let easier = tile::plan(f, r, o.long_edge, o.tier, !o.max_detail, o.filter)?;
+            if easier.tiles.len() < plan.tiles.len() {
+                return Ok((r, easier, true));
+            }
+        }
+    }
+    Ok((strict, plan, false))
 }
 
 /// --scale auto per display: calibrated, else 1/DPI; for several displays the least
@@ -811,4 +903,85 @@ fn bench_encode(f: &Frame) -> Result<()> {
     let webp = encode::encode(f, Format::Webp)?;
     eprintln!("webp lossless           {:>9} bytes {:>6.0} ms", webp.bytes.len(), t.elapsed().as_secs_f64() * 1e3);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use record::{RecLine, Record};
+
+    fn shot() -> Shot {
+        <Cli as Parser>::parse_from(["winshot"]).shot
+    }
+
+    /// A record line of `words` (space separated), `h` px tall, one box per word when `aligned`.
+    fn rl(h: f32, ink: Option<f32>, framed: bool, words: &str, aligned: bool) -> RecLine {
+        let words: Vec<String> = words.split(' ').map(String::from).collect();
+        let wr: Vec<_> = if aligned { words.iter().enumerate().map(|(i, w)| (20.0 + 100.0 * i as f32, 50.0, 8.0 * w.len() as f32, h)).collect() } else { vec![] };
+        RecLine { h, rect: (20.0, 50.0, 100.0, h), ink, framed, words, wr }
+    }
+
+    fn rec(lines: Vec<RecLine>) -> Record {
+        Record { w: 3840, h: 2400, live: "test".into(), lines }
+    }
+
+    fn many(n: usize, l: RecLine) -> Vec<RecLine> {
+        (0..n).map(|_| l.clone()).collect()
+    }
+
+    #[test]
+    fn a_guess_never_forces_another_image() {
+        let (o, f) = (shot(), Frame::black(3840, 2400));
+        let pick = |strict, relaxed| {
+            let (scale, plan, used) = pick_plan(&f, strict, relaxed, &o).unwrap();
+            (scale, plan.tiles.len(), used)
+        };
+        assert_eq!(pick(0.725, Some(0.45)), (0.45, 1, true), "the guess alone forced the split");
+        assert_eq!(pick(0.725, None), (0.725, 2, false), "nothing relaxed to try");
+        assert_eq!(pick(0.45, Some(0.30)), (0.45, 1, false), "already one image: keep the strict scale");
+        assert_eq!(pick(0.95, Some(0.90)), (0.95, 2, false), "not fewer images: keep the strict scale");
+    }
+
+    #[test]
+    fn replay_relaxes_guesses_that_only_force_a_split() {
+        let mut lines = many(40, rl(30.0, None, false, "select name from orders", false));
+        lines.extend(many(8, rl(14.0, None, false, "(ABC)", false)));
+        let out = replay_one(&rec(lines), true, &shot()).unwrap();
+        assert_eq!(out, "live: test | replay: text-safe x0.450 -> 1 image(s) | jitter -2:1 -1:1 +1:1 +2:1 alt1:1 alt2:1 STABLE");
+    }
+
+    #[test]
+    fn replay_keeps_measured_small_text_at_two_images() {
+        let out = replay_one(&rec(many(30, rl(14.0, Some(9.0), false, "ALPHA, BETA; GAMMA", false))), false, &shot()).unwrap();
+        assert_eq!(out, "live: test | replay: text-safe x0.700 -> 2 image(s)");
+    }
+
+    #[test]
+    fn replay_says_when_there_is_too_little_text() {
+        let out = replay_one(&rec(many(2, rl(14.0, None, false, "ok", false))), true, &shot()).unwrap();
+        assert_eq!(out, "live: test | replay: too little text");
+    }
+
+    /// The 2026-12-10 failure: SQL icon badges in frames and a few Caps lines with a quote and
+    /// a semicolon, over a page of ordinary text.
+    fn failure_record(framed: bool) -> Record {
+        let mut lines = many(100, rl(18.0, None, false, "select name from orders", false));
+        lines.extend(many(8, rl(18.0, framed.then_some(17.0), false, "'ALPHA_BETA' ;", true)));
+        lines.extend(many(8, rl(11.0, None, framed, "SQL", true)));
+        rec(lines)
+    }
+
+    #[test]
+    fn the_failure_of_2026_12_10_is_one_image_at_every_jitter_step() {
+        let out = replay_one(&failure_record(true), true, &shot()).unwrap();
+        assert!(out.contains("-> 1 image(s)") && out.ends_with("jitter -2:1 -1:1 +1:1 +2:1 alt1:1 alt2:1 STABLE"), "{out}");
+    }
+
+    #[test]
+    fn without_the_frame_and_the_ink_the_same_page_splits() {
+        // Proves the test above would have caught the old behaviour.
+        let out = replay_one(&failure_record(false), true, &shot()).unwrap();
+        assert!(out.contains("-> 2 image(s)"), "{out}");
+        assert!(out.ends_with("jitter -2:2 -1:2 +1:1 +2:1 alt1:2 alt2:1 UNSTABLE"), "{out}");
+    }
 }

@@ -342,11 +342,11 @@ pub struct Verdict {
     pub shape: Option<Shape>,
     /// The scale if guessed lines counted at their plain height; Some only when that's lower
     /// than `scale`. The caller uses it when only guesses would force another image.
-    // read by main once the no-split-on-a-guess pass lands
-    #[allow(dead_code)]
     pub relaxed: Option<f64>,
     pub floor: f64,              // smallest text's recall at x0.99: the engine's own noise ceiling
     pub steps: Vec<(f64, f64)>, // (scale, smallest text's recall)
+    /// The raw OCR lines `scale_of` was given (framed words still in); empty for `calibrate`.
+    pub lines: Vec<Line>,
 }
 
 fn engine() -> Result<OcrEngine> {
@@ -398,7 +398,7 @@ pub fn calibrate(f: &Frame) -> Result<Verdict> {
             }
         }
     }
-    Ok(Verdict { scale: hi, small, shape: None, relaxed: None, floor, steps })
+    Ok(Verdict { scale: hi, small, shape: None, relaxed: None, floor, steps, lines: vec![] })
 }
 
 /// Every OCR line of `f`, for `--dump-text` (analysis): height, shape, position, words.
@@ -447,13 +447,20 @@ pub fn dump(f: &Frame) -> Result<()> {
 /// the caller falls back to calibrated or 1/DPI.
 pub fn text_scale(f: &Frame) -> Result<Option<Verdict>> {
     let engine = engine()?;
-    let lines = ocr_lines(&engine, f)?;
+    Ok(scale_of(ocr_lines_raw(&engine, f)?))
+}
+
+/// The text-safe scale from raw OCR lines (as `ocr_lines_raw` returns them, framed words
+/// still in): drops framed icon words, splits glued badges, then the most demanding shape
+/// group. Pure: `text_scale` and `winshot replay` both end here.
+pub fn scale_of(raw: Vec<Line>) -> Option<Verdict> {
+    let lines = split_glued_badges(drop_framed(raw.clone()));
     let cap = |s: f64| if s >= IDENTITY { 1.0 } else { s };
     let relaxed = shape_scale(&without_guesses(&lines)).map(|r| cap(r.0));
-    Ok(shape_scale(&lines).map(|(s, small, shape)| {
+    shape_scale(&lines).map(|(s, small, shape)| {
         let scale = cap(s);
-        Verdict { scale, small, shape: Some(shape), relaxed: relaxed.filter(|&r| r < scale), floor: 1.0, steps: vec![] }
-    }))
+        Verdict { scale, small, shape: Some(shape), relaxed: relaxed.filter(|&r| r < scale), floor: 1.0, steps: vec![], lines: raw }
+    })
 }
 
 /// `lines` with every guessed line counted at its plain height (box / plain ratio): what the
@@ -671,10 +678,29 @@ fn ocr_band(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
         if !words.is_empty() {
             let rect = (x0, y0, x1 - x0, y1 - y0);
             let ink = measured_ink(f, &words, &wr);
-            out.push(Line { h, words, rect, wr, ink, framed: false });
+            let framed = icon_candidate(&words[0]) && crate::frame::framed(f, wr[0]);
+            out.push(Line { h, words, rect, wr, ink, framed });
         }
     }
     Ok(out)
+}
+
+/// A word short enough to be an icon's label: 1 to `BADGE_MAX_CHARS` letters or digits
+/// (other characters don't count, so "SQL:" still qualifies).
+fn icon_candidate(word: &str) -> bool {
+    (1..=BADGE_MAX_CHARS).contains(&word.chars().filter(|c| c.is_alphanumeric()).count())
+}
+
+impl From<&Line> for crate::record::RecLine {
+    fn from(l: &Line) -> Self {
+        crate::record::RecLine { h: l.h, rect: l.rect, ink: l.ink, framed: l.framed, words: l.words.clone(), wr: l.wr.clone() }
+    }
+}
+
+impl From<&crate::record::RecLine> for Line {
+    fn from(l: &crate::record::RecLine) -> Self {
+        Line { h: l.h, words: l.words.clone(), rect: l.rect, wr: l.wr.clone(), ink: l.ink, framed: l.framed }
+    }
 }
 
 /// Fraction of the reference's words the candidate read back exactly, as a
@@ -1418,5 +1444,36 @@ mod tests {
     #[test]
     fn no_text_gives_none() {
         assert!(smallest_text(&[line(9.0, "ok")]).is_none());
+    }
+
+    #[test]
+    fn icon_candidate_is_a_short_label() {
+        for (w, want) in [("SQL", true), ("SQL:", true), ("ORDERS", false), ("...", false), ("", false)] {
+            assert_eq!(icon_candidate(w), want, "{w:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_converts_to_a_record_line_and_back() {
+        let l = Line { h: 12.5, words: vec!["AB".into(), "cd".into()], rect: (1.0, 2.0, 3.0, 4.0), wr: vec![(1.0, 2.0, 1.5, 4.0), (2.5, 2.0, 1.5, 3.5)], ink: Some(9.0), framed: true };
+        let r = crate::record::RecLine::from(&l);
+        assert_eq!((r.h, r.rect, r.ink, r.framed, &r.words, &r.wr), (l.h, l.rect, l.ink, l.framed, &l.words, &l.wr));
+        let back = Line::from(&r);
+        assert_eq!((back.h, back.rect, back.ink, back.framed, back.words, back.wr), (l.h, l.rect, l.ink, l.framed, l.words, l.wr));
+    }
+
+    #[test]
+    fn scale_of_drops_framed_icon_words_and_keeps_the_raw_lines() {
+        // Six different 4-letter labels at 8 px (none repeats, so the badge rule can't drop
+        // them) above 30 px text: only the frame test keeps them from pinning the scale.
+        let mut raw: Vec<Line> = ["ABCD", "EFGH", "IKLN", "MOPT", "RSTU", "VWXY"].iter().map(|w| Line { framed: true, ..line(8.0, w) }).collect();
+        raw.extend((0..10).map(|_| line(30.0, "body text of the document here")));
+        let v = scale_of(raw.clone()).unwrap();
+        assert!((v.scale - 9.0 / 30.0).abs() < 1e-6, "{}", v.scale);
+        assert_eq!(v.lines.len(), raw.len());
+        assert!(v.lines.iter().any(|l| l.framed), "the raw lines come back with their frame flags");
+        let unframed: Vec<Line> = raw.into_iter().map(|l| Line { framed: false, ..l }).collect();
+        let v = scale_of(unframed).unwrap();
+        assert!(v.scale > 0.5, "{} {:?} {}", v.scale, v.shape, v.small.h);
     }
 }
