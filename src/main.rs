@@ -3,6 +3,7 @@ mod capture;
 mod diff;
 mod encode;
 mod fx;
+mod frame;
 mod hotkey;
 mod set;
 mod tile;
