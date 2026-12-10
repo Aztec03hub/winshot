@@ -133,7 +133,7 @@ worst-case height before the guesses are relaxed.
 
 **Consequence:** a Caps or Digits line with brackets that has no pixel reading (a short
 label under 6 characters, or a longer line whose reading failed) could come out up to 1.6
-times smaller than safe. A line is measured when its reading lands inside the possible range.
+times smaller than safe. A line is measured when its reading lands at or above the worst-case guess (a reading taller than the box is capped at the box).
 
 ### 3d. Records and jitter replay
 
@@ -160,7 +160,7 @@ Lowercase text now sets the scale at x0.500 against the 0.548 limit. That's a 9%
 1.6 px of box error on an 18 px line, and lowercase height still comes from the OCR box.
 None of today's splits came from it. The margin for 18 px lowercase is 1.0 to 1.6 px,
 depending on the letters, so the jitter replay always flips it at -2. The records now carry
-a pixel reading for lowercase lines too, for the 40 smallest-box lowercase lines per capture
+a pixel reading for lowercase lines too, for the 40 smallest-box lowercase lines per OCR band (a normal screen is one band)
 (data only, no decision uses it). A measurement for
 lowercase will be designed from that data.
 

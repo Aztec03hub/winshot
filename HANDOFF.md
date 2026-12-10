@@ -123,12 +123,11 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   fixes (edf40a9: a framed icon's ink no longer stays on the rest of its line), review 2
   fixes (6a6b318: below-floor ink counts as a guess, badge size test uses plain neighbours,
   relaxed scale drops repeated badges first, lowercase ink recorded but unused,
-  `replay --jitter` prints a margin). 152 tests pass at 6a6b318 (run by the lead). Plans,
-  worklogs and reviews: `target/split-plans/` (git-ignored). Review 3 (fresh Opus) was
-  dispatched on 6a6b318, report expected at `target/split-review3.md` in its worktree.
-  NEXT: if review 3 has a Medium or above, write `u7-...md` and dispatch a Sonnet low
-  implementer from the current main sha, then another fresh Opus review; when a round is
-  clean, tell Phil to run `./install.sh` (the hotkey should restart itself with his Holster
+  `replay --jitter` prints a margin), review 3 fixes (0c7ee4e: lowercase ink only for the 40
+  smallest-box lines). Review 4 (fresh Opus, on 0c7ee4e) was CLEAN: nothing at Medium or
+  above. 155 tests pass (run by the lead). Plans, worklogs and reviews:
+  `target/split-plans/` (git-ignored). Phil was told on 2026-12-10 it's ready to install.
+  NEXT: Phil runs `./install.sh` (the hotkey should restart itself with his Holster
   options this time: first real test of that) and press the hotkey on the Snowflake file
   tree. Then read `winshot hotkey --log` and run
   `winshot replay --jitter` over `%LOCALAPPDATA%\winshot\records\*.txt` (list the files, no
