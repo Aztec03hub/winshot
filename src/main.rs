@@ -301,7 +301,9 @@ fn replay_count(rec: &record::Record, f: &Frame, o: &Shot) -> Result<Option<(f64
 
 /// One record's replay, without its file name: `live: ... | replay: text-safe x0.500 -> 1
 /// image(s)`, and with `jitter` the margin: the smallest box movement in px that changes the
-/// image count (`| margin: flips at -2`) or `| margin: over 4 px`.
+/// image count (`| margin: flips at -2`) or `| margin: over 4 px`. Tests only: the command
+/// uses `replay_line`, which also returns the margin.
+#[cfg(test)]
 fn replay_one(rec: &record::Record, jitter: bool, o: &Shot) -> Result<String> {
     Ok(replay_line(rec, jitter, o)?.0)
 }
