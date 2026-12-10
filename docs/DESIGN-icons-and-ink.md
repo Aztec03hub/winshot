@@ -114,6 +114,8 @@ height = clamp(ink / plain, box / 1.45, box / plain)
 
 The band and its fallback go away. A reading can't be taller than the box, so the box is the
 only upper limit. Today's lines: ink 17, box 18 gives 18.9 px, where the current code says 12.4.
+A reading below the worst-case guess can't be the capitals (it measured something else, such
+as an icon's letters), so that line counts as a guess.
 
 What still protects against a reading that's too tall: wide ink (highlights, fills,
 underlines) is already ignored, and each word is measured separately with the lower middle
@@ -126,11 +128,12 @@ Every Caps or Digits line with a bracket, comma or similar mark that has no pixe
 still gets the worst-case guess. That covers lines under 6 letters or digits, and longer
 ones whose reading failed (too little contrast). With this rule, winshot works out the image count twice: once with every
 line, once with guessed lines at their plain height. If only the guesses force a second
-image, it makes one image and says so in the log.
+image, it makes one image and says so in the log. Repeated icon badges are dropped at their
+worst-case height before the guesses are relaxed.
 
 **Consequence:** a Caps or Digits line with brackets that has no pixel reading (a short
 label under 6 characters, or a longer line whose reading failed) could come out up to 1.6
-times smaller than safe. Lines the pixels can read are always measured.
+times smaller than safe. A line is measured when its reading lands inside the possible range.
 
 ### 3d. Records and jitter replay
 
@@ -157,7 +160,8 @@ Lowercase text now sets the scale at x0.500 against the 0.548 limit. That's a 9%
 1.6 px of box error on an 18 px line, and lowercase height still comes from the OCR box.
 None of today's splits came from it. The margin for 18 px lowercase is 1.0 to 1.6 px,
 depending on the letters, so the jitter replay always flips it at -2. The records now carry
-a pixel reading for lowercase lines too (data only, no decision uses it). A measurement for
+a pixel reading for lowercase lines too, for the 40 smallest-box lowercase lines per capture
+(data only, no decision uses it). A measurement for
 lowercase will be designed from that data.
 
 ## 5. Work units, after approval
