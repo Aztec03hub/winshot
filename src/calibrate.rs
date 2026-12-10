@@ -174,6 +174,9 @@ pub struct Line {
     pub wr: Vec<(f32, f32, f32, f32)>,
     /// Rows of the line's main body of ink (capital or digit height), measured on the pixels; None when not measured.
     pub ink: Option<f32>,
+    /// The line's first word sits inside an icon frame (`frame::framed` on its box), so it's
+    /// an icon's label, not text. Set after OCR; false in hand-built lines.
+    pub framed: bool,
 }
 
 impl Line {
@@ -181,29 +184,30 @@ impl Line {
     fn from_words(words: Vec<String>, wr: Vec<(f32, f32, f32, f32)>) -> Line {
         let h = wr.iter().map(|r| r.3).fold(0.0, f32::max);
         let (x0, y0, x1, y1) = wr.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |a, r| (a.0.min(r.0), a.1.min(r.1), a.2.max(r.0 + r.2), a.3.max(r.1 + r.3)));
-        Line { h, words, rect: (x0, y0, x1 - x0, y1 - y0), wr, ink: None }
+        Line { h, words, rect: (x0, y0, x1 - x0, y1 - y0), wr, ink: None, framed: false }
     }
 
     /// The line's estimated rendered height in its shape's threshold units: its box over
     /// the largest ratio that could apply, or, when the ink was measured on a stretched
-    /// Caps/Digits line, the ink over the plain ratio, never below the box estimate. A
-    /// reading above box / (plain ratio * `INK_MIN_STRETCH`) is distrusted, not capped: a
-    /// stretched line's capitals can't be within 10% of its box, so it measured something else.
+    /// Caps/Digits line, the ink over the plain ratio, held between the worst-case box
+    /// estimate and the box over the plain ratio (ink can't be taller than its box). The
+    /// reading is never thrown away: a correct reading with a tight OCR box used to fall
+    /// back to the worst case (measured 2026-12-10: ink 17, box 18 read 12.4 px, not 18.9).
     pub fn real(&self) -> f64 {
         let shape = Shape::of(&self.words);
         let ratio = shape.ocr_ratio(&self.words);
         let boxed = self.h as f64 / ratio;
         match (self.ink, shape.plain_ratio()) {
-            (Some(ink), Some(plain)) if ratio > plain => {
-                let read = ink as f64 / plain;
-                if read > self.h as f64 / (plain * INK_MIN_STRETCH) {
-                    boxed
-                } else {
-                    read.max(boxed)
-                }
-            }
+            (Some(ink), Some(plain)) if ratio > plain => (ink as f64 / plain).clamp(boxed, self.h as f64 / plain),
             _ => boxed,
         }
+    }
+
+    /// The line's height is a worst-case guess: a Caps or Digits line with a stretching mark
+    /// that wasn't measured on the pixels.
+    pub fn guessed(&self) -> bool {
+        let shape = Shape::of(&self.words);
+        shape.plain_ratio().is_some_and(|plain| shape.ocr_ratio(&self.words) > plain) && self.ink.is_none()
     }
 }
 
@@ -216,8 +220,6 @@ const INK_PIXEL: f32 = 0.3;
 const INK_BODY_ROW: f32 = 0.65;
 /// A line needs at least this many letters/digits to be measured: a row profile of one or two glyphs is noise.
 const INK_MIN_CHARS: usize = 6;
-/// A stretched line's box is at least this many times its capitals (measured 1.11 to 1.24), so capitals are never taller than box / (plain * this).
-const INK_MIN_STRETCH: f64 = 1.10;
 
 /// Rows in the tallest unbroken band of "body" ink inside `rect` (x, y, w, h) of `f`:
 /// the capitals' or digits' own height, without the few-pixel rows that a comma, quote,
@@ -338,6 +340,11 @@ pub struct Verdict {
     pub small: SmallText,
     /// The letter shape of the text that set the scale (`text_scale` only).
     pub shape: Option<Shape>,
+    /// The scale if guessed lines counted at their plain height; Some only when that's lower
+    /// than `scale`. The caller uses it when only guesses would force another image.
+    // read by main once the no-split-on-a-guess pass lands
+    #[allow(dead_code)]
+    pub relaxed: Option<f64>,
     pub floor: f64,              // smallest text's recall at x0.99: the engine's own noise ceiling
     pub steps: Vec<(f64, f64)>, // (scale, smallest text's recall)
 }
@@ -391,13 +398,15 @@ pub fn calibrate(f: &Frame) -> Result<Verdict> {
             }
         }
     }
-    Ok(Verdict { scale: hi, small, shape: None, floor, steps })
+    Ok(Verdict { scale: hi, small, shape: None, relaxed: None, floor, steps })
 }
 
 /// Every OCR line of `f`, for `--dump-text` (analysis): height, shape, position, words.
 pub fn dump(f: &Frame) -> Result<()> {
     let engine = engine()?;
     let raw = ocr_lines_raw(&engine, f)?;
+    println!("## {} framed icon word(s) dropped", raw.iter().filter(|l| l.framed).count());
+    let raw = drop_framed(raw);
     let lines = split_glued_badges(raw.clone());
     let split: Vec<&Line> = raw.iter().filter(|r| !lines.iter().any(|l| l.rect == r.rect && l.words == r.words)).collect();
     println!("## {} OCR lines, {} after splitting {} glued badge lines:", raw.len(), lines.len(), split.len());
@@ -439,7 +448,18 @@ pub fn dump(f: &Frame) -> Result<()> {
 pub fn text_scale(f: &Frame) -> Result<Option<Verdict>> {
     let engine = engine()?;
     let lines = ocr_lines(&engine, f)?;
-    Ok(shape_scale(&lines).map(|(s, small, shape)| Verdict { scale: if s >= IDENTITY { 1.0 } else { s }, small, shape: Some(shape), floor: 1.0, steps: vec![] }))
+    let cap = |s: f64| if s >= IDENTITY { 1.0 } else { s };
+    let relaxed = shape_scale(&without_guesses(&lines)).map(|r| cap(r.0));
+    Ok(shape_scale(&lines).map(|(s, small, shape)| {
+        let scale = cap(s);
+        Verdict { scale, small, shape: Some(shape), relaxed: relaxed.filter(|&r| r < scale), floor: 1.0, steps: vec![] }
+    }))
+}
+
+/// `lines` with every guessed line counted at its plain height (box / plain ratio): what the
+/// scale would be if no guess were allowed to demand more resolution.
+fn without_guesses(lines: &[Line]) -> Vec<Line> {
+    lines.iter().map(|l| if l.guessed() { Line { ink: Some(l.h), ..l.clone() } } else { l.clone() }).collect()
 }
 
 /// The scale each letter-shape group needs, and the most demanding group.
@@ -548,7 +568,7 @@ pub fn smallest_text(lines: &[Line]) -> Option<SmallText> {
 /// OCR, in bands cut at blank rows/columns when the image exceeds the engine's
 /// maximum dimension (tall pages), so no band boundary truncates a line's height.
 pub fn ocr_lines(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
-    Ok(split_glued_badges(ocr_lines_raw(engine, f)?))
+    Ok(split_glued_badges(drop_framed(ocr_lines_raw(engine, f)?)))
 }
 
 fn ocr_lines_raw(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
@@ -573,6 +593,26 @@ fn ocr_lines_raw(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
         }));
     }
     Ok(out)
+}
+
+/// Lines without their framed icon words: a one-word framed line is dropped, and a longer
+/// line loses its first word (the rest keeps its own boxes and the line's ink reading).
+fn drop_framed(lines: Vec<Line>) -> Vec<Line> {
+    lines
+        .into_iter()
+        .filter_map(|l| {
+            if !l.framed {
+                Some(l)
+            } else if l.words.len() <= 1 {
+                None
+            } else if l.wr.len() == l.words.len() {
+                Some(Line { ink: l.ink, ..Line::from_words(l.words[1..].to_vec(), l.wr[1..].to_vec()) })
+            } else {
+                // Boxes aren't aligned with the words: drop the word, keep the rest as it is.
+                Some(Line { words: l.words[1..].to_vec(), framed: false, ..l })
+            }
+        })
+        .collect()
 }
 
 /// Windows OCR sometimes glues an icon's tiny badge ("SQL" in a file-type icon) to the
@@ -631,7 +671,7 @@ fn ocr_band(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
         if !words.is_empty() {
             let rect = (x0, y0, x1 - x0, y1 - y0);
             let ink = measured_ink(f, &words, &wr);
-            out.push(Line { h, words, rect, wr, ink });
+            out.push(Line { h, words, rect, wr, ink, framed: false });
         }
     }
     Ok(out)
@@ -692,7 +732,7 @@ mod tests {
     }
 
     fn line(h: f32, text: &str) -> Line {
-        Line { h, words: text.split(' ').map(String::from).collect(), rect: (0.0, 0.0, 0.0, 0.0), wr: vec![], ink: None }
+        Line { h, words: text.split(' ').map(String::from).collect(), rect: (0.0, 0.0, 0.0, 0.0), wr: vec![], ink: None, framed: false }
     }
 
     #[test]
@@ -1257,9 +1297,9 @@ mod tests {
         l.ink = Some(17.0);
         assert!((l.real() - 17.0 / 0.9).abs() < 1e-9);
         l.ink = Some(40.0);
-        assert!((l.real() - 21.0 / 1.45).abs() < 1e-9, "garbage high is distrusted: the box estimate");
+        assert!((l.real() - 21.0 / 0.9).abs() < 1e-9, "garbage high is capped at box / plain");
         l.ink = Some(20.0);
-        assert!((l.real() - 21.0 / 1.45).abs() < 1e-9, "20 / 0.90 is over 21 / (0.90 * 1.10): distrusted too");
+        assert!((l.real() - 20.0 / 0.9).abs() < 1e-9, "a reading near the box is kept, not distrusted");
         let mut c = line(20.0, "ORDER_TOTAL, SHIP_DATE");
         c.ink = Some(18.0);
         assert!((c.real() - 20.0).abs() < 1e-9, "min(20.0, 20.2)");
@@ -1271,6 +1311,82 @@ mod tests {
         let mut text = line(20.0, "some text, here");
         text.ink = Some(10.0);
         assert_eq!(text.real(), 20.0 / text_box_ratio(&text.words));
+    }
+
+    fn words(w: &[&str]) -> Vec<String> {
+        w.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn with_ink(w: &[&str], h: f32, ink: Option<f32>) -> Line {
+        Line { words: words(w), h, ink, ..line(h, "X") }
+    }
+
+    #[test]
+    fn a_tight_box_keeps_the_ink_reading() {
+        let w = ["'ALPHA_BETA", "GAMMA'", ";"];
+        for h in [18.0, 21.0] {
+            assert!((with_ink(&w, h, Some(17.0)).real() - 17.0 / 0.90).abs() < 1e-9, "h {h}");
+        }
+    }
+
+    #[test]
+    fn an_ink_reading_is_held_inside_the_box_and_the_guess() {
+        let w = ["'ALPHA_BETA", "GAMMA'", ";"];
+        assert!((with_ink(&w, 18.0, Some(30.0)).real() - 18.0 / 0.90).abs() < 1e-9);
+        assert!((with_ink(&w, 18.0, Some(5.0)).real() - 18.0 / 1.45).abs() < 1e-9);
+        assert!((with_ink(&["12/31/2026", "10:15"], 20.0, Some(17.0)).real() - 17.0).abs() < 1e-9, "digits");
+    }
+
+    fn framed_line(w: &[&str], aligned: bool) -> Line {
+        let wr = (0..w.len()).map(|i| (10.0 * i as f32, 5.0, 8.0, 6.0 + 3.0 * i as f32)).collect();
+        let mut l = Line::from_words(words(w), wr);
+        if !aligned {
+            l.wr.clear();
+        }
+        l.ink = Some(7.0);
+        l.framed = true;
+        l
+    }
+
+    #[test]
+    fn drop_framed_removes_icon_words_only() {
+        assert!(drop_framed(vec![framed_line(&["SQL"], true)]).is_empty());
+        let out = drop_framed(vec![framed_line(&["SQL", "orders", "table"], true)]);
+        assert_eq!(out.len(), 1);
+        let l = &out[0];
+        assert_eq!(l.words, words(&["orders", "table"]));
+        assert_eq!(l.h, 12.0, "tallest remaining word");
+        assert_eq!(l.rect, (10.0, 5.0, 18.0, 12.0), "union of the rest");
+        assert_eq!(l.ink, Some(7.0));
+        assert!(!l.framed);
+        let plain = line(14.0, "SQL orders");
+        let out = drop_framed(vec![plain]);
+        assert_eq!(out[0].words, words(&["SQL", "orders"]));
+        let out = drop_framed(vec![framed_line(&["SQL", "orders"], false)]);
+        assert_eq!(out[0].words, words(&["orders"]));
+        assert!(out[0].wr.is_empty() && !out[0].framed && out[0].ink == Some(7.0));
+    }
+
+    #[test]
+    fn guessed_marks_unmeasured_stretched_lines() {
+        assert!(with_ink(&["(ABC)"], 14.0, None).guessed());
+        assert!(!with_ink(&["(ABC)"], 14.0, Some(12.0)).guessed());
+        assert!(!with_ink(&["ABC"], 14.0, None).guessed());
+        assert!(!with_ink(&["(abc)"], 14.0, None).guessed());
+    }
+
+    #[test]
+    fn guessed_lines_set_the_scale_only_until_relaxed() {
+        let mut lines: Vec<Line> = (0..40).map(|_| line(30.0, "body text of the document here")).collect();
+        lines.extend((0..8).map(|_| line(14.0, "(ABC)")));
+        let (need, ..) = shape_scale(&lines).unwrap();
+        let (relaxed, ..) = shape_scale(&without_guesses(&lines)).unwrap();
+        assert!((need - 7.0 / (14.0 / 1.45)).abs() < 0.01, "{need}");
+        assert!((relaxed - 0.45).abs() < 0.01, "{relaxed}");
+        assert!(relaxed < need);
+        let measured: Vec<Line> = (0..3).map(|_| with_ink(&["(ABC)"], 14.0, Some(12.0))).collect();
+        let same = without_guesses(&measured);
+        assert!(same.iter().all(|l| l.ink == Some(12.0)));
     }
 
     #[test]
