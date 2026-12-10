@@ -89,6 +89,34 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
 
 ## Open work (nothing else is pending; check here before asking)
 
+- **IN PROGRESS 2026-12-10: a new design for the false two-image splits (Phil asked for it; no
+  code until he approves the design, then self-contained work units for parallel Sonnet
+  implementers, Opus reviewers).** Phil, 2026-12-10: "Still getting double images when we
+  shouldn't... think hard about a robust and reliable means to fix this once and for all... a
+  deterministic and fast check to see if something is text or an icon... most of the small SQL
+  text also has surrounding lines above and below it... a kind of fingerprint... I want you to
+  make the design. I'll go over it and review it and if I approve it then you make
+  self-encapsulated work units that can be run in parallel by implementers."
+  What the hotkey log showed for 2026-12-10 (3 of 5 presses split), two separate causes:
+  1. `Line::real()` distrusts an ink reading within 10% of the box and falls back to the
+     WORST-case box / 1.45. A capitals line with box 18 and ink 17 (true 18.9 px) reads 12.4 px;
+     two to four such lines force x0.597 and two images. The box jitters 18 to 21 px between
+     captures of the same screen, so it flips at random. (Plan 3 of 2026-12-08 introduced the
+     distrust; before it the reading was capped at the bound.)
+  2. The icon badge rule drops a badge only when it's at most 0.6 of the smallest OTHER text.
+     Cause 1 makes other text read 12.4 px, 0.6 x 12.4 = 7.4 < the badge's 7.6, so the badges
+     stay and set x0.923. Badge detection must not depend on other lines' estimates.
+  Process failure to fix in the design: every earlier fix was checked on ONE capture that was
+  then deleted (client data), so there's no regression corpus and no test of OCR jitter.
+  Design direction (being written to `docs/DESIGN-icons-and-ink.md`, shown to Phil as
+  `http://msi-wsl.tail6c27f6.ts.net:8162/docs/DESIGN-icons-and-ink.md`, with an ask):
+  a pixel fingerprint that says "this short word sits inside an icon frame" per OCR word
+  (replacing repetition counts and the 0.6 rule); ink height as the primary measure for every
+  capitals/digit word with no pessimistic cliff; committed masked fixtures plus a local-only
+  capture corpus with jitter replay as the acceptance test.
+  A full-resolution client capture is in the git-ignored `target/vdi-probe/` (raw5.png,
+  dump5.txt, out5.png): delete when the design's measurements are done. No agents running.
+
 - **Agent-cursor frame workflow, end to end.** `diff` on two saved frames is proven
   (`frame-962` vs `frame-963`: 20.52% in 9 regions). `before`/`after` against a live window is
   proven by tests and one smoke run, but no agent has run the full capture, click, capture, read
