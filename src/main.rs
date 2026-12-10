@@ -56,7 +56,7 @@ enum Cmd {
     Replay {
         /// record files (%LOCALAPPDATA%\winshot\records\*.txt)
         files: Vec<PathBuf>,
-        /// also move every OCR box height by -2..+2 px and report whether the image count changes
+        /// also report how many pixels of OCR box movement change the image count
         #[arg(long)]
         jitter: bool,
     },
@@ -266,16 +266,20 @@ fn run() -> Result<()> {
 /// `winshot replay`: one line per record file, from the same code a live capture runs.
 fn run_replay(files: &[PathBuf], jitter: bool) -> Result<()> {
     let shot = <Cli as Parser>::parse_from(["winshot"]).shot;
-    let mut unstable = 0;
+    // Records whose image count flips at 1 px, 2 px, 3 px, 4 px, and ones that hold past 4.
+    let mut flips = [0usize; 5];
     for p in files {
         let text = std::fs::read_to_string(p).with_context(|| p.display().to_string())?;
         let rec = record::Record::parse(&text).with_context(|| p.display().to_string())?;
-        let line = replay_one(&rec, jitter, &shot)?;
-        unstable += line.ends_with("UNSTABLE") as usize;
+        let (line, margin) = replay_line(&rec, jitter, &shot)?;
+        if let Some(m) = margin {
+            flips[m - 1] += 1;
+        }
         println!("{}: {line}", p.file_name().unwrap_or_default().to_string_lossy());
     }
     if jitter {
-        println!("{} record(s), {unstable} unstable", files.len());
+        let [a, b, c, d, e] = flips;
+        println!("{} record(s); flips at 1 px: {a}, 2 px: {b}, 3 px: {c}, 4 px: {d}, over 4 px: {e}", files.len());
     }
     Ok(())
 }
@@ -289,26 +293,42 @@ fn replay_count(rec: &record::Record, f: &Frame, o: &Shot) -> Result<Option<(f64
 }
 
 /// One record's replay, without its file name: `live: ... | replay: text-safe x0.500 -> 1
-/// image(s)`, and with `jitter` the counts at each box-height shift, then STABLE or UNSTABLE.
+/// image(s)`, and with `jitter` the margin: the smallest box movement in px that changes the
+/// image count (`| margin: flips at -2`) or `| margin: over 4 px`.
 fn replay_one(rec: &record::Record, jitter: bool, o: &Shot) -> Result<String> {
+    Ok(replay_line(rec, jitter, o)?.0)
+}
+
+/// `replay_one`'s text, plus the margin in whole px (1..=4, or 5 for "over 4 px") when `jitter`
+/// is on and the record has enough text to measure.
+fn replay_line(rec: &record::Record, jitter: bool, o: &Shot) -> Result<(String, Option<usize>)> {
     // One black frame per record: it's 27 MB at 3840x2400, so it's not rebuilt per jitter step.
     let f = Frame::black(rec.w, rec.h);
-    let Some((text, n)) = replay_count(rec, &f, o)? else { return Ok(format!("live: {} | replay: too little text", rec.live)) };
+    let Some((text, n)) = replay_count(rec, &f, o)? else { return Ok((format!("live: {} | replay: too little text", rec.live), None)) };
     let mut out = format!("live: {} | replay: text-safe x{text:.3} -> {n} image(s)", rec.live);
-    if jitter {
-        let count = |r: record::Record| -> Result<usize> { Ok(replay_count(&r, &f, o)?.map_or(0, |c| c.1)) };
-        let mut counts = Vec::new();
-        for d in [-2.0, -1.0, 1.0, 2.0] {
-            counts.push((format!("{d:+}"), count(rec.jittered(d))?));
-        }
-        for d in [1.0, 2.0] {
-            counts.push((format!("alt{d}"), count(rec.jittered_alternating(d))?));
-        }
-        out += " | jitter ";
-        out += &counts.iter().map(|(k, c)| format!("{k}:{c}")).collect::<Vec<_>>().join(" ");
-        out += if counts.iter().all(|c| c.1 == n) { " STABLE" } else { " UNSTABLE" };
+    if !jitter {
+        return Ok((out, None));
     }
-    Ok(out)
+    let flips = |r: record::Record| -> Result<bool> { Ok(replay_count(&r, &f, o)?.map_or(0, |c| c.1) != n) };
+    for d in 1..=4u8 {
+        let px = f32::from(d);
+        // Negative first: when both signs flip at the same size, the shrink is the one reported.
+        let hit = if flips(rec.jittered(-px))? {
+            Some(format!("-{d}"))
+        } else if flips(rec.jittered(px))? {
+            Some(format!("+{d}"))
+        } else if flips(rec.jittered_alternating(px))? {
+            Some(format!("alt{d}"))
+        } else {
+            None
+        };
+        if let Some(h) = hit {
+            out += &format!(" | margin: flips at {h}");
+            return Ok((out, Some(d as usize)));
+        }
+    }
+    out += " | margin: over 4 px";
+    Ok((out, Some(5)))
 }
 
 fn list_displays() -> Result<()> {
@@ -957,7 +977,7 @@ mod tests {
         let mut lines = many(40, rl(30.0, None, false, "select name from orders", false));
         lines.extend(many(8, rl(14.0, None, false, "(ABC)", false)));
         let out = replay_one(&rec(lines), true, &shot()).unwrap();
-        assert_eq!(out, "live: test | replay: text-safe x0.450 -> 1 image(s) | jitter -2:1 -1:1 +1:1 +2:1 alt1:1 alt2:1 STABLE");
+        assert_eq!(out, "live: test | replay: text-safe x0.450 -> 1 image(s) | margin: flips at -3");
     }
 
     #[test]
@@ -982,17 +1002,18 @@ mod tests {
     }
 
     #[test]
-    fn the_failure_of_2026_12_10_is_one_image_at_every_jitter_step() {
+    fn the_failure_of_2026_12_10_is_one_image_with_a_margin_over_four_px() {
         let out = replay_one(&failure_record(true), true, &shot()).unwrap();
-        assert!(out.contains("-> 1 image(s)") && out.ends_with("jitter -2:1 -1:1 +1:1 +2:1 alt1:1 alt2:1 STABLE"), "{out}");
+        assert!(out.contains("-> 1 image(s)") && out.ends_with("| margin: over 4 px"), "{out}");
     }
 
     #[test]
-    fn without_the_frame_and_the_ink_the_same_page_splits() {
-        // Proves the test above would have caught the old behaviour.
+    fn without_the_frame_and_the_ink_the_relaxed_pass_still_gives_one_image() {
+        // Before review 2 this page split (2 images, flipping at +1): the relaxed pass counted
+        // the unframed SQL badges at their plain height and kept them. It now drops repeated
+        // badges first, judged on their worst-case height, so the guesses can be relaxed.
         let out = replay_one(&failure_record(false), true, &shot()).unwrap();
-        assert!(out.contains("-> 2 image(s)"), "{out}");
-        assert!(out.ends_with("jitter -2:2 -1:2 +1:1 +2:1 alt1:2 alt2:1 UNSTABLE"), "{out}");
+        assert!(out.contains("-> 1 image(s)") && out.ends_with("| margin: over 4 px"), "{out}");
     }
 
     #[test]
@@ -1008,25 +1029,49 @@ mod tests {
 
     /// The 2026-12-10 record with the icon and the name glued into one framed line.
     fn glued_record(ink: f32) -> Record {
+        glued_rows(8, true, Some(ink))
+    }
+
+    /// 100 ordinary lines plus `n` glued icon-and-name lines (icon box 11 px, name box 18 px).
+    fn glued_rows(n: usize, framed: bool, ink: Option<f32>) -> Record {
         let mut lines = many(100, rl(18.0, None, false, "select name from orders", false));
-        let mut glued = rl(18.0, Some(ink), true, "SQL ORDER_ITEMS(V1)", true);
+        let mut glued = rl(18.0, ink, framed, "SQL ORDER_ITEMS(V1)", true);
         glued.wr[0].3 = 11.0;
         glued.wr[1].3 = 18.0;
-        lines.extend(many(8, glued));
+        lines.extend(many(n, glued));
         rec(lines)
+    }
+
+    #[test]
+    fn unframed_glued_lines_with_the_icons_reading_are_relaxed_to_one_image() {
+        // Review 2, M-1 probes G (8 rows, over the column minimum), G4 and G2 (under it).
+        for n in [8, 3] {
+            let out = replay_one(&glued_rows(n, false, Some(8.0)), false, &shot()).unwrap();
+            assert!(out.contains("-> 1 image(s)"), "{n} rows: {out}");
+        }
+    }
+
+    #[test]
+    fn lone_icons_beside_a_guessed_name_are_dropped_as_badges() {
+        let mut lines = many(100, rl(18.0, None, false, "select name from orders", false));
+        lines.extend(many(8, rl(11.0, None, false, "SQL", true)));
+        lines.extend(many(8, rl(18.0, None, false, "ORDER_ITEMS(V1)", true)));
+        let out = replay_one(&rec(lines), false, &shot()).unwrap();
+        assert!(out.contains("-> 1 image(s)"), "{out}");
     }
 
     #[test]
     fn a_glued_framed_line_measured_on_the_name_is_one_image() {
         let out = replay_one(&glued_record(16.0), true, &shot()).unwrap();
-        assert!(out.contains("-> 1 image(s)") && out.ends_with("STABLE") && !out.ends_with("UNSTABLE"), "{out}");
+        assert!(out.contains("-> 1 image(s)") && out.ends_with("| margin: over 4 px"), "{out}");
     }
 
     #[test]
-    fn a_glued_framed_line_with_the_icons_reading_splits() {
+    fn a_glued_framed_line_with_the_icons_reading_is_relaxed_to_one_image() {
         // What the bug looked like: the icon's 8 px reading sat on the name. `ocr_band` no
-        // longer produces this reading (it measures the rest of a framed line alone).
+        // longer produces this reading. It used to count as a measurement and give 2 images;
+        // it's below the worst-case floor, so it counts as a guess and the relaxed pass drops it.
         let out = replay_one(&glued_record(8.0), true, &shot()).unwrap();
-        assert!(out.contains("-> 2 image(s)"), "{out}");
+        assert!(out.contains("-> 1 image(s)"), "{out}");
     }
 }

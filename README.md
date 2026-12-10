@@ -185,7 +185,8 @@ winshot hotkey --stop
 
 Each press (and any capture with `--record`) also saves a sizing record to
 `%LOCALAPPDATA%\winshot\records`: box sizes and masked text, no pixels, newest 200 kept.
-`winshot replay <files> [--jitter]` recomputes the sizing decision from them.
+`winshot replay <files> [--jitter]` recomputes the sizing decision from them; `--jitter` also prints each record's
+margin (how many pixels of box movement change the image count).
 
 Starting it again while it runs does nothing (stop it first to change options). A press that
 fails is written to `%LOCALAPPDATA%\winshot\hotkey.log` and beeps; the hotkey keeps running. The

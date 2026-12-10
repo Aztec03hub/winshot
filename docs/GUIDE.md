@@ -81,7 +81,8 @@ already fit at full size.
   records errors, the RDP hook install/removal and counts of key events, never which keys.
 - Records: each press (and any capture with `--record`) saves a sizing record to
   `%LOCALAPPDATA%\winshot\records` (box sizes and masked text, no pixels, newest 200 kept).
-  `winshot replay <files> [--jitter]` recomputes the decision from them.
+  `winshot replay <files> [--jitter]` recomputes the decision from them; `--jitter` also prints each record's margin
+  (how many pixels of box movement change the image count).
 - Calibration cache: `%LOCALAPPDATA%\winshot\calibration.toml` (`src/calibrate.rs:367`), used
   only by `--raw --scale auto`.
 - Autostart is the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value written by

@@ -322,7 +322,9 @@ mod tests {
 
     fn fresh_dir() -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);
-        std::env::temp_dir().join(format!("winshot-record-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)))
+        // Process id, a per-test counter and the clock: a reused pid can't meet an old folder.
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
+        std::env::temp_dir().join(format!("winshot-record-test-{}-{}-{nanos}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)))
     }
 
     #[test]
@@ -337,6 +339,7 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["20260101-000002.txt", "20260101-000003.txt", "20260101-000004.txt", "notes.log"]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -348,6 +351,7 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["20260101-000001.txt", "notes.txt"]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -357,5 +361,6 @@ mod tests {
             assert!(save(&d, n, &sample(), 3).is_err(), "{n:?}");
         }
         assert!(!d.exists() || std::fs::read_dir(&d).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&d); // the folder may never have been made
     }
 }

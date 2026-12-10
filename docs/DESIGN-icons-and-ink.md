@@ -143,19 +143,22 @@ This is what was missing every time.
   never go into the repo, which is public.
 - **Replay:** `winshot replay <record>` recomputes the scale and image count from a record
   alone. So when you report a split, I can reproduce it without your screen.
-- **Jitter:** `winshot replay --jitter` moves every box height by -2 to +2 px and reports
-  whether the image count changes. A robust decision doesn't.
+- **Jitter:** `winshot replay --jitter` reports each record's margin: how many pixels of
+  box movement (1 to 4, both signs, and alternating lines) change the image count. A
+  robust decision has a big margin.
 
-**Acceptance:** on every record from a day of your real presses, the image count holds
-under jitter, and no press splits unless a measured line needs it. Today's two failures
-become unit tests built from their numbers.
+**Acceptance:** no real press splits unless a measured line needs it, and the margins are
+reviewed across a day of your real records. Today's two failures become unit tests built
+from their numbers.
 
 ## 4. What this doesn't fix yet
 
 Lowercase text now sets the scale at x0.500 against the 0.548 limit. That's a 9% margin, or
 1.6 px of box error on an 18 px line, and lowercase height still comes from the OCR box.
-None of today's splits came from it. The records will show how much those boxes move. If
-the jitter replay flips on lowercase, measuring its ink is the next unit.
+None of today's splits came from it. The margin for 18 px lowercase is 1.0 to 1.6 px,
+depending on the letters, so the jitter replay always flips it at -2. The records now carry
+a pixel reading for lowercase lines too (data only, no decision uses it). A measurement for
+lowercase will be designed from that data.
 
 ## 5. Work units, after approval
 

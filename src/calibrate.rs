@@ -173,6 +173,8 @@ pub struct Line {
     /// Each word's own box (x, y, w, h), parallel to `words`; empty in hand-built lines.
     pub wr: Vec<(f32, f32, f32, f32)>,
     /// Rows of the line's main body of ink (capital or digit height), measured on the pixels; None when not measured.
+    /// For Text lines the reading is the band of dense rows (about the x-height), kept for the
+    /// record only: `real` and `guessed` ignore it.
     pub ink: Option<f32>,
     /// The line's first word sits inside an icon frame (`frame::framed` on its box), so it's
     /// an icon's label, not text. Set after OCR; false in hand-built lines.
@@ -194,20 +196,29 @@ impl Line {
     /// reading is never thrown away: a correct reading with a tight OCR box used to fall
     /// back to the worst case (measured 2026-12-10: ink 17, box 18 read 12.4 px, not 18.9).
     pub fn real(&self) -> f64 {
-        let shape = Shape::of(&self.words);
-        let ratio = shape.ocr_ratio(&self.words);
-        let boxed = self.h as f64 / ratio;
-        match (self.ink, shape.plain_ratio()) {
-            (Some(ink), Some(plain)) if ratio > plain => (ink as f64 / plain).clamp(boxed, self.h as f64 / plain),
+        let (boxed, stretched_plain) = self.ink_floor();
+        match (self.ink, stretched_plain) {
+            (Some(ink), Some(plain)) => (ink as f64 / plain).clamp(boxed, self.h as f64 / plain),
             _ => boxed,
         }
     }
 
-    /// The line's height is a worst-case guess: a Caps or Digits line with a stretching mark
-    /// that wasn't measured on the pixels.
-    pub fn guessed(&self) -> bool {
+    /// The worst-case height (box over the largest ratio that could apply) and, for a Caps or
+    /// Digits line with a stretched ratio, its plain ratio. `real` and `guessed` both read it,
+    /// so the floor they compare an ink reading against can't drift apart.
+    fn ink_floor(&self) -> (f64, Option<f64>) {
         let shape = Shape::of(&self.words);
-        shape.plain_ratio().is_some_and(|plain| shape.ocr_ratio(&self.words) > plain) && self.ink.is_none()
+        let ratio = shape.ocr_ratio(&self.words);
+        (self.h as f64 / ratio, shape.plain_ratio().filter(|&plain| ratio > plain))
+    }
+
+    /// The line's height is a worst-case guess: a Caps or Digits line with a stretching mark
+    /// that wasn't measured on the pixels, or whose ink reading is below the worst-case floor
+    /// (ink over the plain ratio under box over the stretched ratio). Such a reading measured
+    /// something else, like a glued icon's letters, and `real` can only lift it to the floor.
+    pub fn guessed(&self) -> bool {
+        let (boxed, stretched_plain) = self.ink_floor();
+        stretched_plain.is_some_and(|plain| self.ink.is_none_or(|ink| (ink as f64 / plain) < boxed))
     }
 }
 
@@ -322,9 +333,11 @@ fn line_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<
     got.get(got.len().checked_sub(1)? / 2).copied()
 }
 
-/// `line_ink` of a line, only for lines that `needs_ink`.
+/// `line_ink` of a line that `needs_ink`, or of a Text line with enough letters (record only).
 fn measured_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<f32> {
-    needs_ink(words).then(|| line_ink(f, words, wr)).flatten()
+    let chars = words.iter().flat_map(|w| w.chars()).filter(|c| c.is_alphanumeric()).count();
+    // Text lines are read too, for the record only (`Line::real` ignores their ink).
+    (needs_ink(words) || (Shape::of(words) == Shape::Text && chars >= INK_MIN_CHARS)).then(|| line_ink(f, words, wr)).flatten()
 }
 
 /// The smallest text size with real content.
@@ -456,7 +469,9 @@ pub fn text_scale(f: &Frame) -> Result<Option<Verdict>> {
 pub fn scale_of(raw: Vec<Line>) -> Option<Verdict> {
     let lines = split_glued_badges(drop_framed(raw.clone()));
     let cap = |s: f64| if s >= IDENTITY { 1.0 } else { s };
-    let relaxed = shape_scale(&without_guesses(&lines)).map(|r| cap(r.0));
+    // Repeated badges go first, judged at their worst-case height: `without_guesses` would
+    // count an unmeasured icon at its plain height, too big to pass for an icon (review 2, M-1).
+    let relaxed = shape_scale(&without_guesses(&repeated_badges(&lines))).map(|r| cap(r.0));
     shape_scale(&lines).map(|(s, small, shape)| {
         let scale = cap(s);
         Verdict { scale, small, shape: Some(shape), relaxed: relaxed.filter(|&r| r < scale), floor: 1.0, steps: vec![], lines: raw }
@@ -495,6 +510,9 @@ pub fn shape_scale(lines: &[Line]) -> Option<(f64, SmallText, Shape)> {
 /// short ordinary word ("or", "ID") sits under `GLUE_MAX_RATIO` of its neighbours too. A
 /// first word must also pass that 0.9 test. Mid-line occurrences never count: a small tag
 /// shown as a pill inside rows is real text. Only lone one-word lines are ever dropped.
+/// The size test measures against the other text at its plain height (`without_guesses`):
+/// a worst-case guess for that text made the icons look like text (2026-12-10: 7.6 px icons
+/// against a guessed 12.4 px neighbour, over 0.6 of it).
 /// Distinct short words (row numbers 1..27) and any multi-word line always count. (The
 /// all-characters length here is stricter than `split_glued_badges`, which must see
 /// through punctuation OCR glues onto a badge; a punctuated word is never dropped.)
@@ -518,7 +536,7 @@ pub fn repeated_badges(lines: &[Line]) -> Vec<Line> {
         short(l) && occ[l.words[0].as_str()].iter().filter(|&&o| o.max(h) <= o.min(h) * BADGE_SAME_SIZE).count() >= BADGE_REPEATS
     };
     let rest: Vec<Line> = lines.iter().filter(|l| !repeated(l)).cloned().collect();
-    let Some(next) = raw_groups(&rest).iter().map(|g| g.1.h as f64).reduce(f64::min) else { return lines.to_vec() };
+    let Some(next) = raw_groups(&without_guesses(&rest)).iter().map(|g| g.1.h as f64).reduce(f64::min) else { return lines.to_vec() };
     let icon_sized = |l: &Line| {
         let shape = Shape::of(&l.words);
         let real = l.real();
@@ -1426,6 +1444,39 @@ mod tests {
     }
 
     #[test]
+    fn a_reading_below_the_floor_is_a_guess() {
+        // Box 18 over 1.45 is 12.4 px; ink 8 over 0.9 is 8.9 px, below it: it measured something else.
+        let w = ["ORDER_ITEMS(V1)"];
+        assert!(with_ink(&w, 18.0, Some(8.0)).guessed());
+        assert!(!with_ink(&w, 18.0, Some(17.0)).guessed());
+        assert!((with_ink(&w, 18.0, Some(8.0)).real() - 18.0 / 1.45).abs() < 1e-9, "real() is the floor");
+    }
+
+    #[test]
+    fn a_text_lines_ink_is_for_the_record_only() {
+        let (a, b) = (with_ink(&["select", "name"], 18.0, None), with_ink(&["select", "name"], 18.0, Some(9.0)));
+        assert_eq!(a.real(), b.real());
+        assert!(!a.guessed() && !b.guessed());
+    }
+
+    #[test]
+    fn a_lowercase_line_gets_an_ink_reading_for_the_record() {
+        let f = glyph_frame(120, 24, [255; 3], [20; 3], &thin_letters());
+        let rect = (0.0, 0.0, 120.0, 24.0);
+        let ink = measured_ink(&f, &words(&["ordertotal"]), &[rect]).expect("lowercase is read too");
+        assert!((3.0..=24.0).contains(&ink), "{ink}");
+        assert_eq!(measured_ink(&f, &words(&["abc"]), &[rect]), None, "under INK_MIN_CHARS");
+    }
+
+    #[test]
+    fn a_small_status_column_is_not_dropped_as_badges() {
+        // "N/A" at 14 px is 9.7 px real, over 7 x 1.2 = 8.4: a real small column, kept.
+        let mut lines: Vec<Line> = (0..8).map(|_| line(14.0, "N/A")).collect();
+        lines.extend((0..20).map(|_| line(30.0, "body text of the document here")));
+        assert_eq!(repeated_badges(&lines).iter().filter(|l| l.words[0] == "N/A").count(), 8);
+    }
+
+    #[test]
     fn guessed_lines_set_the_scale_only_until_relaxed() {
         let mut lines: Vec<Line> = (0..40).map(|_| line(30.0, "body text of the document here")).collect();
         lines.extend((0..8).map(|_| line(14.0, "(ABC)")));
@@ -1461,8 +1512,10 @@ mod tests {
         assert!(s <= 0.548, "{s}");
         assert!(small.words.iter().all(|w| w != "SQL"), "the badges are dropped");
         let (s, small, _) = shape_scale(&build(None)).unwrap();
-        assert!(s > 0.548, "today's failure: {s}");
-        assert!(small.words.iter().any(|w| w == "SQL"), "the badge binds");
+        assert!(s > 0.548, "an unmeasured bracketed line still binds the strict scale: {s}");
+        // Review 2: the badges are judged against the other text at its plain height, so the
+        // guessed line no longer makes them look like text.
+        assert!(small.words.iter().all(|w| w != "SQL"), "the badges are dropped");
     }
 
     #[test]
