@@ -114,8 +114,22 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   (replacing repetition counts and the 0.6 rule); ink height as the primary measure for every
   capitals/digit word with no pessimistic cliff; committed masked fixtures plus a local-only
   capture corpus with jitter replay as the acceptance test.
-  A full-resolution client capture is in the git-ignored `target/vdi-probe/` (raw5.png,
-  dump5.txt, out5.png): delete when the design's measurements are done. No agents running.
+  **Phil approved all four parts (ASK-1557, option A, 2026-12-10 9:35 AM).** The design is
+  `docs/DESIGN-icons-and-ink.md` (commit 3b70a1e). Plans (git-ignored):
+  `target/split-plans/00-common.md`, `u1-frame.md` (new `src/frame.rs`, `framed()`),
+  `u2-heights.md` (`Line::real()` clamp, `Line.framed`, `drop_framed`, `guessed`,
+  `Verdict.relaxed`), `u3-record.md` (new `src/record.rs`: masked record, parse, jitter, save).
+  Three Sonnet low implementers were dispatched in parallel, each in its own worktree on
+  branch `u1-frame`, `u2-heights`, `u3-record` from 3b70a1e (build folders `target-u1..3`
+  under `winshot-build`, delete when done). NEXT: merge the three (expect a trivial conflict
+  on the `mod` lines in `src/main.rs`), run the tests, then write U4 (wiring: `ocr_band` sets
+  `framed` for a first word of at most 4 letters/digits via `frame::framed`; main uses
+  `Verdict.relaxed` when only guesses force another image and says so in the reason; Line <->
+  RecLine conversion; `winshot replay <record> [--jitter]`; the hotkey saves a record per
+  press, newest 200; remove the two `allow(dead_code)`), then U5 docs, then fresh Opus review
+  rounds until nothing at Medium or above. Then Phil installs, uses the hotkey for a day, and
+  the jitter replay runs over his records BEFORE any push (new push ask needed).
+  The 09:30 client capture and its dump are deleted; `target/vdi-probe/` is empty.
 
 - **Agent-cursor frame workflow, end to end.** `diff` on two saved frames is proven
   (`frame-962` vs `frame-963`: 20.52% in 9 regions). `before`/`after` against a live window is
