@@ -119,16 +119,26 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   `target/split-plans/00-common.md`, `u1-frame.md` (new `src/frame.rs`, `framed()`),
   `u2-heights.md` (`Line::real()` clamp, `Line.framed`, `drop_framed`, `guessed`,
   `Verdict.relaxed`), `u3-record.md` (new `src/record.rs`: masked record, parse, jitter, save).
-  Three Sonnet low implementers were dispatched in parallel, each in its own worktree on
-  branch `u1-frame`, `u2-heights`, `u3-record` from 3b70a1e (build folders `target-u1..3`
-  under `winshot-build`, delete when done). NEXT: merge the three (expect a trivial conflict
-  on the `mod` lines in `src/main.rs`), run the tests, then write U4 (wiring: `ocr_band` sets
-  `framed` for a first word of at most 4 letters/digits via `frame::framed`; main uses
-  `Verdict.relaxed` when only guesses force another image and says so in the reason; Line <->
-  RecLine conversion; `winshot replay <record> [--jitter]`; the hotkey saves a record per
-  press, newest 200; remove the two `allow(dead_code)`), then U5 docs, then fresh Opus review
-  rounds until nothing at Medium or above. Then Phil installs, uses the hotkey for a day, and
-  the jitter replay runs over his records BEFORE any push (new push ask needed).
+  BUILT and merged on local main, NOT installed, NOT pushed: U1-U4 (4421cf6, 02b6389), review 1
+  fixes (edf40a9: a framed icon's ink no longer stays on the rest of its line), review 2
+  fixes (6a6b318: below-floor ink counts as a guess, badge size test uses plain neighbours,
+  relaxed scale drops repeated badges first, lowercase ink recorded but unused,
+  `replay --jitter` prints a margin). 152 tests pass at 6a6b318 (run by the lead). Plans,
+  worklogs and reviews: `target/split-plans/` (git-ignored). Review 3 (fresh Opus) was
+  dispatched on 6a6b318, report expected at `target/split-review3.md` in its worktree.
+  NEXT: if review 3 has a Medium or above, write `u7-...md` and dispatch a Sonnet low
+  implementer from the current main sha, then another fresh Opus review; when a round is
+  clean, tell Phil to run `./install.sh` (the hotkey should restart itself with his Holster
+  options this time: first real test of that) and press the hotkey on the Snowflake file
+  tree. Then read `winshot hotkey --log` and run
+  `winshot replay --jitter` over `%LOCALAPPDATA%\winshot\records\*.txt` (list the files, no
+  glob through the shell into rm). Check in a record that the SQL icon lines have framed = 1
+  (7th field of their `L` line): the fingerprint has only been proven on drawn frames. After
+  a day of records: design a pixel measurement for lowercase from the recorded ink (margin
+  today is 1.0 to 1.6 px of box movement on 18 px text), and file a new push ask (15+ local
+  commits; ASK-1557 approved the design only). Delete build folders `target-u1`, `target-u2`,
+  `target-u3`, `target-u4`, `target-review`, `target-icons` under
+  `C:\Users\plafayette\AppData\Local\winshot-build` when done.
   The 09:30 client capture and its dump are deleted; `target/vdi-probe/` is empty.
 
 - **Agent-cursor frame workflow, end to end.** `diff` on two saved frames is proven
