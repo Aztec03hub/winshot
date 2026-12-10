@@ -122,13 +122,15 @@ nothing unless it was the only small text on the screen.
 
 ### 3c. A guess never splits the screen
 
-Lines too short to measure (under 6 letters or digits) with a bracket or comma still get the
-worst-case guess. With this rule, winshot works out the image count twice: once with every
+Every Caps or Digits line with a bracket, comma or similar mark that has no pixel reading
+still gets the worst-case guess. That covers lines under 6 letters or digits, and longer
+ones whose reading failed (too little contrast). With this rule, winshot works out the image count twice: once with every
 line, once with guessed lines at their plain height. If only the guesses force a second
 image, it makes one image and says so in the log.
 
-**Consequence:** a short label in small capitals with brackets, under 6 characters, could
-come out up to 1.6 times smaller than safe. Longer text is always measured.
+**Consequence:** a Caps or Digits line with brackets that has no pixel reading (a short
+label under 6 characters, or a longer line whose reading failed) could come out up to 1.6
+times smaller than safe. Lines the pixels can read are always measured.
 
 ### 3d. Records and jitter replay
 

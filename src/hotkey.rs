@@ -471,6 +471,12 @@ fn grab(a: &HotkeyArgs, cap: &mut Option<Capturer>) -> Result<Grab> {
 /// How many sizing records to keep: the newest 200 presses, about 30 KB each.
 pub(crate) const RECORDS_KEPT: usize = 200;
 
+/// Saves the sizing record; returns the log message when it can't. A record that can't be
+/// saved must not cost the capture, so the caller only logs it.
+fn save_record(dir: &Path, stamp: &str, rec: &crate::record::Record) -> Option<String> {
+    crate::record::save(dir, stamp, rec, RECORDS_KEPT).err().map(|e| format!("record not saved: {e:#}"))
+}
+
 /// The slow half, in order on the worker: size it for Claude, save, clipboard.
 fn process(g: Grab, dir: &Path, hwnd: HWND) -> Result<()> {
     // The folder can vanish while the daemon runs (deleted, renamed, a drive that came back).
@@ -481,9 +487,8 @@ fn process(g: Grab, dir: &Path, hwnd: HWND) -> Result<()> {
     let job = crate::Job { frame: g.frame, displays: vec![g.index], rect: g.rect, label: g.name, suffix: None };
     let decided = crate::claude_plan(&shot, &ds, &crate::calibrate::load(), &job)?;
     if let Some(rec) = &decided.record {
-        // A record that can't be saved must not cost the capture.
-        if let Err(e) = crate::record::save(&crate::record::dir(), &g.stamp, rec, RECORDS_KEPT) {
-            log(&format!("record not saved: {e:#}"));
+        if let Some(msg) = save_record(&crate::record::dir(), &g.stamp, rec) {
+            log(&msg);
         }
     }
     let (tiles, reason) = (decided.plan.tiles, decided.reason);
@@ -1335,5 +1340,19 @@ mod tests {
         assert_eq!(quote_arg(r"C:\a\b"), r#""C:\a\b""#, "inner backslashes stay single");
         assert_eq!(quote_arg("a\"b"), r#""a\"b""#);
         assert_eq!(quote_arg(r#"a\"b"#), r#""a\\\"b""#, "backslashes before a quote are doubled, plus one to escape it");
+    }
+
+    #[test]
+    fn a_failed_record_save_is_a_message_not_a_failure() {
+        let rec = crate::record::Record { w: 10, h: 10, live: "test".into(), lines: vec![] };
+        // A path under a regular file can't be created as a folder.
+        let file = std::env::temp_dir().join(format!("winshot-save-record-test-{}", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        let bad = save_record(&file.join("records"), "20260101-000000", &rec);
+        let _ = std::fs::remove_file(&file);
+        assert!(bad.is_some_and(|m| m.starts_with("record not saved: ")));
+        let dir = std::env::temp_dir().join(format!("winshot-save-record-ok-{}", std::process::id()));
+        assert_eq!(save_record(&dir, "20260101-000000", &rec), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

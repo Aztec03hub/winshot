@@ -195,7 +195,7 @@ pub fn dir() -> PathBuf {
 /// Writes `<dir>/<name>.txt` (temp file in the same folder, then rename, so a reader never
 /// sees half a file), creating the folder, then deletes the oldest records beyond `keep`.
 /// "Oldest" is by file name: names start with a sortable timestamp. Only files whose name
-/// ends in `.txt` are counted or deleted. Returns the path written.
+/// ends in `.txt` and starts with a digit (record names are timestamps) are counted or deleted. Returns the path written.
 pub fn save(dir: &Path, name: &str, rec: &Record, keep: usize) -> Result<PathBuf> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         bail!("bad record name '{name}': use ASCII letters, digits, '-' and '_'");
@@ -209,7 +209,7 @@ pub fn save(dir: &Path, name: &str, rec: &Record, keep: usize) -> Result<PathBuf
     let mut txt: Vec<PathBuf> = std::fs::read_dir(dir)
         .with_context(|| format!("listing {}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+        .filter(|p| p.extension().is_some_and(|x| x == "txt") && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())))
         .collect();
     txt.sort();
     for old in txt.iter().take(txt.len().saturating_sub(keep)) {
@@ -337,6 +337,17 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["20260101-000002.txt", "20260101-000003.txt", "20260101-000004.txt", "notes.log"]);
+    }
+
+    #[test]
+    fn pruning_leaves_other_txt_files_alone() {
+        let d = fresh_dir();
+        save(&d, "20260101-000000", &sample(), 1).unwrap();
+        std::fs::write(d.join("notes.txt"), "keep me").unwrap();
+        save(&d, "20260101-000001", &sample(), 1).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["20260101-000001.txt", "notes.txt"]);
     }
 
     #[test]

@@ -555,9 +555,11 @@ fn shoot(o: Shot) -> Result<()> {
         if !o.raw {
             let decided = claude_plan(&o, &ds, &calib, &job)?;
             if let (true, Some(rec)) = (o.record, &decided.record) {
-                let p = record::save(&record::dir(), &hotkey::local_stamp(), rec, hotkey::RECORDS_KEPT)?;
-                if o.verbose {
-                    eprintln!("record: {}", p.display());
+                // A failed record save must not fail the capture.
+                match record::save(&record::dir(), &hotkey::local_stamp(), rec, hotkey::RECORDS_KEPT) {
+                    Ok(p) if o.verbose => eprintln!("record: {}", p.display()),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("winshot: warning: couldn't save the record: {e:#}"),
                 }
             }
             let tiles = decided.plan.tiles;
@@ -705,10 +707,10 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
             }
         }
     };
+    let strict = text;
     let (text, plan, relaxed_used) = pick_plan(f, text, measured.as_ref().and_then(|m| m.0), o)?;
     if relaxed_used {
-        let k = measured.iter().flat_map(|m| &m.1).filter(|l| l.guessed()).count();
-        how += &format!("; {k} guessed line(s) (too short to measure) weren't allowed to force another image");
+        how = relaxed_how(measured.iter().flat_map(|m| &m.1), strict, &how);
     }
     let n = plan.tiles.len();
     let tokens: u32 = plan.tiles.iter().map(|t| tile::billed(t.w, t.h)).sum();
@@ -741,6 +743,14 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
         lines: lines.iter().map(record::RecLine::from).collect(),
     });
     Ok(ClaudePlan { trim: (tx, ty, tw, th), text_scale: text, plan, reason: format!("{safe}; {output}"), record })
+}
+
+/// The reason when the relaxed scale was used: the relaxed note first, then the strict verdict
+/// (its scale and `strict_how`). Counts only lines that take part in sizing: a framed one-word
+/// line is dropped before sizing, so it can't have been a guess that mattered.
+fn relaxed_how<'a>(lines: impl Iterator<Item = &'a calibrate::Line>, strict: f64, strict_how: &str) -> String {
+    let k = lines.filter(|l| (!l.framed || l.words.len() > 1) && l.guessed()).count();
+    format!("{k} guessed line(s) (not measured on the pixels) weren't allowed to force another image; without them: x{strict:.3} from {strict_how}")
 }
 
 /// The plan to use: the strict one, unless it needs more than one image and the relaxed
@@ -983,5 +993,40 @@ mod tests {
         let out = replay_one(&failure_record(false), true, &shot()).unwrap();
         assert!(out.contains("-> 2 image(s)"), "{out}");
         assert!(out.ends_with("jitter -2:2 -1:2 +1:1 +2:1 alt1:2 alt2:1 UNSTABLE"), "{out}");
+    }
+
+    #[test]
+    fn the_relaxed_reason_leads_with_the_relaxed_note_and_skips_dropped_lines() {
+        let mk = |words: &[&str], framed| calibrate::Line { h: 14.0, words: words.iter().map(|s| s.to_string()).collect(), rect: (0.0, 0.0, 1.0, 1.0), wr: vec![], ink: None, framed };
+        let lines = [mk(&["(ABC)"], false), mk(&["(ABC)"], true), mk(&["SQL", "(ABC)"], true), mk(&["ok"], false)];
+        let how = relaxed_how(lines.iter(), 0.725, "smallest text");
+        assert_eq!(
+            how,
+            "2 guessed line(s) (not measured on the pixels) weren't allowed to force another image; without them: x0.725 from smallest text"
+        );
+    }
+
+    /// The 2026-12-10 record with the icon and the name glued into one framed line.
+    fn glued_record(ink: f32) -> Record {
+        let mut lines = many(100, rl(18.0, None, false, "select name from orders", false));
+        let mut glued = rl(18.0, Some(ink), true, "SQL ORDER_ITEMS(V1)", true);
+        glued.wr[0].3 = 11.0;
+        glued.wr[1].3 = 18.0;
+        lines.extend(many(8, glued));
+        rec(lines)
+    }
+
+    #[test]
+    fn a_glued_framed_line_measured_on_the_name_is_one_image() {
+        let out = replay_one(&glued_record(16.0), true, &shot()).unwrap();
+        assert!(out.contains("-> 1 image(s)") && out.ends_with("STABLE") && !out.ends_with("UNSTABLE"), "{out}");
+    }
+
+    #[test]
+    fn a_glued_framed_line_with_the_icons_reading_splits() {
+        // What the bug looked like: the icon's 8 px reading sat on the name. `ocr_band` no
+        // longer produces this reading (it measures the rest of a framed line alone).
+        let out = replay_one(&glued_record(8.0), true, &shot()).unwrap();
+        assert!(out.contains("-> 2 image(s)"), "{out}");
     }
 }

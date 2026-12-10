@@ -603,7 +603,8 @@ fn ocr_lines_raw(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
 }
 
 /// Lines without their framed icon words: a one-word framed line is dropped, and a longer
-/// line loses its first word (the rest keeps its own boxes and the line's ink reading).
+/// line loses its first word (the rest keeps its own boxes; the line's ink reading is passed
+/// through because `ocr_band` already measured it on the rest alone).
 fn drop_framed(lines: Vec<Line>) -> Vec<Line> {
     lines
         .into_iter()
@@ -656,6 +657,17 @@ fn split_glued_badges(lines: Vec<Line>) -> Vec<Line> {
     out
 }
 
+/// The ink reading of a line as it will be sized. A framed first word is an icon's label and
+/// `drop_framed` removes it, so its short reading mustn't set the lower median of the words
+/// that stay: when the line is framed (and the boxes match the words) only the rest is measured.
+fn line_ink_without_icon(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)], framed: bool) -> Option<f32> {
+    if framed && words.len() > 1 && wr.len() == words.len() {
+        measured_ink(f, &words[1..], &wr[1..])
+    } else {
+        measured_ink(f, words, wr)
+    }
+}
+
 fn ocr_band(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
     let max = OcrEngine::MaxImageDimension()?;
     // ponytail: the short edge beyond the OCR limit is ignored; only a > 10000 px wide AND tall image hits it.
@@ -677,8 +689,8 @@ fn ocr_band(engine: &OcrEngine, f: &Frame) -> Result<Vec<Line>> {
         }
         if !words.is_empty() {
             let rect = (x0, y0, x1 - x0, y1 - y0);
-            let ink = measured_ink(f, &words, &wr);
             let framed = icon_candidate(&words[0]) && crate::frame::framed(f, wr[0]);
+            let ink = line_ink_without_icon(f, &words, &wr, framed);
             out.push(Line { h, words, rect, wr, ink, framed });
         }
     }
@@ -1300,6 +1312,18 @@ mod tests {
         assert_eq!(line_ink(&f, &words, &wr), Some(16.0));
         assert_eq!(line_ink(&f, &w(1), &wr), None, "mismatched lengths");
         assert_eq!(line_ink(&f, &["A".to_string(), "B".to_string()], &wr), None, "nothing measurable");
+    }
+
+    #[test]
+    fn a_framed_icon_word_doesnt_lend_its_reading_to_the_rest() {
+        // A short low word "SQL" (8 rows) in a box, then a long Caps name with a bracket (16 rows).
+        let mut r: Vec<(u32, u32, u32, u32)> = (0..3).map(|j| (4 + 6 * j, 8, 1, 8)).collect();
+        r.extend((0..8).map(|j| (60 + 4 + 6 * j, 4, 1, 16)));
+        let f = glyph_frame(130, 24, [255; 3], [20; 3], &r);
+        let wr = vec![(0.0, 0.0, 40.0, 24.0), (60.0, 0.0, 70.0, 24.0)];
+        let w = words(&["SQL", "ORDER_ITEMS(V1)"]);
+        assert_eq!(line_ink_without_icon(&f, &w, &wr, false), Some(8.0), "unframed: the lower median");
+        assert_eq!(line_ink_without_icon(&f, &w, &wr, true), Some(16.0), "framed: the rest only");
     }
 
     #[test]
