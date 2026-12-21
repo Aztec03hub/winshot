@@ -148,6 +148,19 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   clean tell Phil to run `./install.sh`, then message cx-study (fleetlink msg --to
   "cx-study") that the installed CLI supports `--no-restore` so it can retire the private
   copy. The minimized path has never been run on a real window by anyone.
+  DONE 2026-12-21: review of 799e4d6 clean (Lows only, in `target/split-plans/
+  no-restore-review1.md`); Phil installed it; cx-study validated the installed exe through its
+  native bridge, retired its private copy, and ran a real minimized fixture (exit 3, no
+  stdout, window stayed minimized; its script:
+  `/home/plafayette/claude_projects/organizer/cx-study/partneru-capture/tests/windows_minimized.py`).
+  The private source copy and every extra build folder (`target-partneru`, `target-dev`,
+  `target-icons`, `target-review`, `target-u1..u4`) are deleted; only `winshot-build\target`
+  remains. Ignore the KEEP and NEXT lines above about the private build. Phil's rule from
+  today: no mutation rounds on small winshot changes (memory
+  `feedback_winshot_small_changes_no_mutation_rounds`). Measured: tests after a one-file
+  change take 69 s in release (68 s compile) and 54 s in debug (51 s running tests).
+  STILL OPEN: local main is ahead of origin and NOT pushed (needs a push ask); Phil's hotkey
+  presses on the Snowflake file tree were never checked against the records.
   ORIGINAL NEXT: Phil runs `./install.sh` (the hotkey should restart itself with his Holster
   options this time: first real test of that) and press the hotkey on the Snowflake file
   tree. Then read `winshot hotkey --log` and run
