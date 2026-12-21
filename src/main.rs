@@ -16,7 +16,7 @@ use encode::{Filter, Format};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE};
+use windows::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE};
 
 #[derive(Parser)]
 #[command(version, about = "Windows screenshots for LLMs, driven from WSL: sized so Claude can read every word (--raw for a lossless original)", args_conflicts_with_subcommands = true)]
@@ -167,6 +167,9 @@ struct Shot {
     /// include the mouse cursor
     #[arg(long)]
     cursor: bool,
+    /// never un-minimize a window to capture it; exit with code 3 if it's minimized
+    #[arg(long)]
+    no_restore: bool,
     /// write the image to stdout instead of a file
     #[arg(long, conflicts_with = "out")]
     stdout: bool,
@@ -233,10 +236,33 @@ fn parse_wh(s: &str) -> Result<(u32, u32), String> {
     Ok((v[0] as u32, v[1] as u32))
 }
 
+/// A window capture refused because the window is minimized and `--no-restore` was given.
+#[derive(Debug)]
+struct MinimizedNotRestored(usize); // hwnd
+
+impl std::fmt::Display for MinimizedNotRestored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#x} is minimized and --no-restore was given; not captured", self.0)
+    }
+}
+
+impl std::error::Error for MinimizedNotRestored {}
+
+/// Exit code for `MinimizedNotRestored`: a caller can tell "minimized" from every other failure (1).
+const EXIT_MINIMIZED: i32 = 3;
+
+fn exit_code(e: &anyhow::Error) -> i32 {
+    if e.is::<MinimizedNotRestored>() {
+        EXIT_MINIMIZED
+    } else {
+        1
+    }
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("winshot: {e:#}");
-        std::process::exit(1);
+        std::process::exit(exit_code(&e));
     }
 }
 
@@ -525,7 +551,7 @@ fn shoot(o: Shot) -> Result<()> {
             let (frame, displays) = capture_area(&mut cap, &ds, r)?;
             jobs.push(Job { frame, displays, rect: r, label: "region".into(), suffix: None });
         } else if t.window.is_some() || t.pid.is_some() || t.exe.is_some() {
-            jobs.push(capture_window(&mut cap, &ds, t, o.verbose)?.0);
+            jobs.push(capture_window(&mut cap, &ds, t, o.verbose, !o.no_restore)?.0);
         } else {
             let v = Rect::union(ds.iter().map(|d| d.rect));
             let (frame, displays) = capture_area(&mut cap, &ds, v)?;
@@ -810,7 +836,7 @@ fn auto_scale(ds: &[Display], involved: &[usize], calib: &std::collections::BTre
 }
 
 /// The matched window's job, and its hwnd (a set remembers the hwnd, not the title).
-fn capture_window(cap: &mut Capturer, ds: &[Display], t: &Target, verbose: bool) -> Result<(Job, usize)> {
+fn capture_window(cap: &mut Capturer, ds: &[Display], t: &Target, verbose: bool, restore: bool) -> Result<(Job, usize)> {
     let all = capture::windows()?;
     let want = |w: &&capture::Window| {
         if let Some(s) = &t.window {
@@ -835,8 +861,10 @@ fn capture_window(cap: &mut Capturer, ds: &[Display], t: &Target, verbose: bool)
     let (mut first_black, mut first_err) = (None, None);
     for (i, w) in hits.iter().enumerate() {
         // A helper window that fails to capture is skipped like a blank one.
-        let job = match capture_one_window(cap, ds, w, verbose) {
+        let job = match capture_one_window(cap, ds, w, verbose, restore) {
             Ok(job) => job,
+            // Don't try the next match: it'd be a different window from the one asked for.
+            Err(e) if e.is::<MinimizedNotRestored>() => return Err(e),
             Err(e) => {
                 if verbose {
                     eprintln!("winshot: {:?} ({:#x}) failed to capture, trying the next match: {e:#}", w.title, w.hwnd.0 as usize);
@@ -860,17 +888,40 @@ fn capture_window(cap: &mut Capturer, ds: &[Display], t: &Target, verbose: bool)
     }
 }
 
-fn capture_one_window(cap: &mut Capturer, ds: &[Display], w: &capture::Window, verbose: bool) -> Result<Job> {
+/// What to do with a window before capturing it.
+#[derive(Debug, PartialEq)]
+enum Minimized {
+    No,
+    Restore,
+    Refuse,
+}
+
+fn minimized_plan(minimized: bool, restore: bool) -> Minimized {
+    match (minimized, restore) {
+        (false, _) => Minimized::No,
+        (true, true) => Minimized::Restore,
+        (true, false) => Minimized::Refuse,
+    }
+}
+
+fn capture_one_window(cap: &mut Capturer, ds: &[Display], w: &capture::Window, verbose: bool, restore: bool) -> Result<Job> {
+    // With --no-restore the state is read again here, as late as possible.
+    let minimized = w.minimized || (!restore && unsafe { IsIconic(w.hwnd) }.as_bool());
+    let plan = minimized_plan(minimized, restore);
     // WGC cannot capture a minimized window: restore it without stealing focus, then put it back.
-    if w.minimized {
-        unsafe {
-            let _ = ShowWindow(w.hwnd, SW_SHOWNOACTIVATE);
+    match plan {
+        Minimized::Refuse => return Err(MinimizedNotRestored(w.hwnd.0 as usize).into()),
+        Minimized::Restore => {
+            unsafe {
+                let _ = ShowWindow(w.hwnd, SW_SHOWNOACTIVATE);
+            }
+            std::thread::sleep(Duration::from_millis(300));
         }
-        std::thread::sleep(Duration::from_millis(300));
+        Minimized::No => {}
     }
     let frame = cap.window(w.hwnd);
     let rect = capture::window_rect(w.hwnd); // while restored: a minimized window's bounds are its title stub
-    if w.minimized {
+    if plan == Minimized::Restore {
         unsafe {
             let _ = ShowWindow(w.hwnd, SW_SHOWMINNOACTIVE);
         }
@@ -952,6 +1003,34 @@ mod tests {
 
     fn shot() -> Shot {
         <Cli as Parser>::parse_from(["winshot"]).shot
+    }
+
+    #[test]
+    fn no_restore_goes_with_every_window_target_and_is_off_by_default() {
+        for target in [["--window", "0x0"], ["--pid", "4"], ["--exe", "chrome"], ["--display", "1"]] {
+            let args = ["winshot", target[0], target[1], "--raw", "--stdout", "--no-restore"];
+            let cli = <Cli as Parser>::try_parse_from(args).unwrap_or_else(|e| panic!("{target:?}: {e}"));
+            assert!(cli.shot.no_restore, "{target:?}");
+        }
+        assert!(!<Cli as Parser>::try_parse_from(["winshot", "--window", "0x0"]).unwrap().shot.no_restore);
+        // The target group itself is still exclusive.
+        assert!(<Cli as Parser>::try_parse_from(["winshot", "--window", "0x0", "--pid", "4"]).is_err());
+    }
+
+    #[test]
+    fn only_a_minimized_window_is_restored_or_refused() {
+        assert_eq!(minimized_plan(false, true), Minimized::No);
+        assert_eq!(minimized_plan(false, false), Minimized::No);
+        assert_eq!(minimized_plan(true, true), Minimized::Restore);
+        assert_eq!(minimized_plan(true, false), Minimized::Refuse);
+    }
+
+    #[test]
+    fn a_refused_minimized_window_has_its_own_exit_code() {
+        let e = anyhow::Error::from(MinimizedNotRestored(0x4114c)).context("x");
+        assert_eq!(exit_code(&e), 3);
+        assert_eq!(exit_code(&anyhow::anyhow!("other")), 1);
+        assert_eq!(format!("{e:#}"), "x: 0x4114c is minimized and --no-restore was given; not captured");
     }
 
     /// A record line of `words` (space separated), `h` px tall, one box per word when `aligned`.

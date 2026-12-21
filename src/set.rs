@@ -272,7 +272,7 @@ fn capture_new(a: &BeforeArgs, ds: &[Display]) -> Result<(crate::Job, Resolved)>
     }
     if t.window.is_some() || t.pid.is_some() || t.exe.is_some() {
         let mt = crate::Target { display: None, window: t.window.clone(), pid: t.pid, exe: t.exe.clone(), region: None, all: false, from: None };
-        let (job, hwnd) = crate::capture_window(&mut cap, ds, &mt, false)?;
+        let (job, hwnd) = crate::capture_window(&mut cap, ds, &mt, false, true)?;
         let title = capture::windows()?.into_iter().find(|w| w.hwnd.0 as usize == hwnd).map(|w| w.title).unwrap_or_default();
         return Ok((job, Resolved::Window { hwnd: format!("{hwnd:#x}"), title }));
     }
@@ -340,7 +340,7 @@ fn recapture(target: &Resolved, cursor: bool, delay: u64) -> Result<Frame> {
     match (target, window) {
         (Resolved::Display { name }, _) => crate::capture_display(&mut cap, crate::find_display(&ds, name)?),
         (Resolved::Region { x, y, w, h }, _) => Ok(crate::capture_area(&mut cap, &ds, Rect { x: *x, y: *y, w: *w, h: *h })?.0),
-        (Resolved::Window { .. }, Some(w)) => Ok(crate::capture_one_window(&mut cap, &ds, &w, false)?.frame),
+        (Resolved::Window { .. }, Some(w)) => Ok(crate::capture_one_window(&mut cap, &ds, &w, false, true)?.frame),
         _ => bail!("set.toml: the target can't be captured again"),
     }
 }

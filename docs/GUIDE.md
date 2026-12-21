@@ -47,6 +47,8 @@ winshot hotkey --status                   # prints running / not running
 winshot hotkey --log                      # log path and last 25 lines
 ```
 
+With `--no-restore` a minimized window isn't touched and winshot exits with code 3.
+
 ### Proving a change (before, after, diff)
 
 ```bash
