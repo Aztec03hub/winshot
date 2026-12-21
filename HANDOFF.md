@@ -134,6 +134,20 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   read `winshot hotkey --log` and the records first. On 2026-12-21 Organizer v1 relayed
   that Phil wants this session to help cx-study (Codex) with PartnerU screenshot
   integration; rule given: don't touch the live browser or the screenshot hotkey.
+  PartnerU Capture (cx-study, 2026-12-21): its WSL native host calls a PRIVATE winshot build
+  with `--window 0xHWND --raw --stdout --no-restore`, once per settled lesson view, and saves
+  cropped images under `C:\Users\plafayette\Downloads\PartnerU-Study\Pages`. Private build:
+  source `/home/plafayette/claude_projects/winshot-partneru-build` (git archive of 3bb28c2 +
+  the flag), exe in `winshot-build\target-partneru` (sha256 2d3a844b...), cx-study's own
+  copy at `C:\Users\plafayette\AppData\Local\PartnerUCapture\winshot-partneru.exe`. KEEP
+  both folders until the installed winshot has the flag and cx-study has validated it.
+  ASK-2155 ruled A by Phil (2026-12-21 2:45 PM): the flag goes into winshot proper. Built
+  from `target/split-plans/u8-no-restore.md`, merged on local main as 799e4d6 (158 tests,
+  0 warnings, run by the lead). Fresh Opus review dispatched, report expected at
+  `target/no-restore-review1.md` in its worktree. NEXT: fix any Medium+, re-review; when
+  clean tell Phil to run `./install.sh`, then message cx-study (fleetlink msg --to
+  "cx-study") that the installed CLI supports `--no-restore` so it can retire the private
+  copy. The minimized path has never been run on a real window by anyone.
   ORIGINAL NEXT: Phil runs `./install.sh` (the hotkey should restart itself with his Holster
   options this time: first real test of that) and press the hotkey on the Snowflake file
   tree. Then read `winshot hotkey --log` and run
