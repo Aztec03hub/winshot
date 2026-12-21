@@ -127,7 +127,14 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   smallest-box lines). Review 4 (fresh Opus, on 0c7ee4e) was CLEAN: nothing at Medium or
   above. 155 tests pass (run by the lead). Plans, worklogs and reviews:
   `target/split-plans/` (git-ignored). Phil was told on 2026-12-10 it's ready to install.
-  NEXT: Phil runs `./install.sh` (the hotkey should restart itself with his Holster
+  STATE 2026-12-21: Phil installed twice on 2026-12-10 (12:02 and after 3bb28c2, the
+  zero-warnings fix); the reinstall restart worked both times with `--no-flash --no-sound`.
+  Local main 3bb28c2 is 17 commits ahead of origin, NOT pushed (new push ask needed after
+  records look right). Phil's presses on the Snowflake file tree were never reported back:
+  read `winshot hotkey --log` and the records first. On 2026-12-21 Organizer v1 relayed
+  that Phil wants this session to help cx-study (Codex) with PartnerU screenshot
+  integration; rule given: don't touch the live browser or the screenshot hotkey.
+  ORIGINAL NEXT: Phil runs `./install.sh` (the hotkey should restart itself with his Holster
   options this time: first real test of that) and press the hotkey on the Snowflake file
   tree. Then read `winshot hotkey --log` and run
   `winshot replay --jitter` over `%LOCALAPPDATA%\winshot\records\*.txt` (list the files, no
