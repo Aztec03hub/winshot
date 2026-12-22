@@ -159,6 +159,23 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   today: no mutation rounds on small winshot changes (memory
   `feedback_winshot_small_changes_no_mutation_rounds`). Measured: tests after a one-file
   change take 69 s in release (68 s compile) and 54 s in debug (51 s running tests).
+  2026-12-21 evening: replayed all 200 saved records (2026-12-14 to 12-21): replay matched
+  live on all 200; 186 one image, 14 two (6 of 6 on the 3440x1440 ultrawide at 100%, likely
+  correct; 8 of 160 on the laptop, four at x0.562, one px from fitting: probably lowercase
+  on the OCR box, cause NOT confirmed); framed fired in 62 records; margins: 1 px 20, 2 px
+  54, 3 px 48, 4 px 19, over 4 px 59. Output saved in `target/split-plans/replay-200.txt`.
+  Next sizing work: design a pixel measurement for lowercase from the recorded readings.
+  Phil, 2026-12-21: subagents go through `sonnet-low-lean` (builders) and `opus-medium-lean`
+  (reviewers), no `model` on the call (memory `feedback_lean_agents_by_definition_no_model_override`).
+  DESKTOP RUNNER (2026-12-22): Phil asked for a "care package" so the desktop PC can build
+  winshot. Sent: `/mnt/c/Users/plafayette/OneDrive/fleetlink-desktop/runner-winshot/`
+  (`setup-note.md`, `install-toolchain.ps1`: Rust 1.95.0 for Windows + VC.Tools.x86.x64 +
+  Windows11SDK.26100, then a hello-world proof). Message #1082b0 `[runner-setup]
+  project=winshot` went to "Desktop PC Organizer"; WAITING for "runner ready" or a failure
+  text. The installer was only syntax-checked here; its Build Tools step raises one admin
+  prompt Phil must click at the desktop. Jobs can only name pushed commits (origin/main is
+  3525370). Procedure: `/home/plafayette/claude_projects/fleetlink/docs/desktop-runners.md`.
+  No agents or background tasks are running.
   STILL OPEN: local main is ahead of origin and NOT pushed (needs a push ask); Phil's hotkey
   presses on the Snowflake file tree were never checked against the records.
   ORIGINAL NEXT: Phil runs `./install.sh` (the hotkey should restart itself with his Holster
