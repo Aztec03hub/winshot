@@ -171,10 +171,14 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   winshot. Sent: `/mnt/c/Users/plafayette/OneDrive/fleetlink-desktop/runner-winshot/`
   (`setup-note.md`, `install-toolchain.ps1`: Rust 1.95.0 for Windows + VC.Tools.x86.x64 +
   Windows11SDK.26100, then a hello-world proof). Message #1082b0 `[runner-setup]
-  project=winshot` went to "Desktop PC Organizer"; WAITING for "runner ready" or a failure
-  text. The installer was only syntax-checked here; its Build Tools step raises one admin
-  prompt Phil must click at the desktop. Jobs can only name pushed commits (origin/main is
-  3525370). Procedure: `/home/plafayette/claude_projects/fleetlink/docs/desktop-runners.md`.
+  project=winshot` went to "Desktop PC Organizer". RUNNER READY 2026-12-22: the installer
+  ran clean there (Rust 1.95.0, no admin prompt needed), first job PASS at 3525370: 104
+  passed, 137 s on a clean clone. Send jobs as
+  `fleetlink msg --to "Desktop PC Organizer" --receipt 5 --message "[test-job] repo=winshot commit=<40 hex> cmd=1"`
+  (cmd 1 = unit tests, limit 1200 s; cmd 2 = release build, 900 s; never add --mode). Jobs
+  can only name commits on a remote branch (origin/main is 3525370), so it's of no use for
+  current work until local main is pushed. Local heavy runs go through `fleetjob` (see
+  `.claude/TRAPS.md`). Procedure: `/home/plafayette/claude_projects/fleetlink/docs/desktop-runners.md`.
   No agents or background tasks are running.
   STILL OPEN: local main is ahead of origin and NOT pushed (needs a push ask); Phil's hotkey
   presses on the Snowflake file tree were never checked against the records.
