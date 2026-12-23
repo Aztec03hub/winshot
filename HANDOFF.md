@@ -180,6 +180,16 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   current work until local main is pushed. Local heavy runs go through `fleetjob` (see
   `.claude/TRAPS.md`). Procedure: `/home/plafayette/claude_projects/fleetlink/docs/desktop-runners.md`.
   No agents or background tasks are running.
+  PUSHED 2026-12-22 (ASK-2245 ruled A): origin/main = 9470ce8. Three agent worklogs under
+  `target/` were stripped from the 23 commits before the push, so older hashes in this file
+  (799e4d6, 6a6b318, ...) no longer exist under those names. The desktop ran cmd 1 on
+  9470ce8: PASS, 158 passed, 102 s. Phil, 2026-12-22: "Keep working... you can always be
+  writing designs or implementation plans... Don't stop working until it's all finished."
+  CURRENT WORK: the lowercase height measurement (20 of 200 presses within 1 px of
+  flipping). Step 1 is analysing the 200 records' lowercase ink readings against their boxes
+  (script and output in git-ignored `target/lower/`), then a design doc for Phil
+  (`docs/DESIGN-lowercase-ink.md`, shown at :8162, with an ask), then units.
+  (The next line is out of date: it IS pushed.)
   STILL OPEN: local main is ahead of origin and NOT pushed (needs a push ask); Phil's hotkey
   presses on the Snowflake file tree were never checked against the records.
   ORIGINAL NEXT: Phil runs `./install.sh` (the hotkey should restart itself with his Holster
