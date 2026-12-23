@@ -119,7 +119,7 @@ winshot before --name N [target]      # capture a set: full-before.png, before-1
                                       # N: 1-64 letters, digits, _ - and inner dots. Running before again replaces the old set.
 winshot after --name N                # same target and cuts again, diffed on the lossless crops (exit 2 if the window is gone or resized)
       --out DIR             the set folder (default %LOCALAPPDATA%\winshot\diffs\N)
-                                      # --out, --cursor and --delay MS apply to both before and after; a .lock file keeps two runs off one set
+                                      # --out, --cursor and --delay MS apply to both before and after; a .winshot-lock file keeps two runs off one set
       --sheet --threshold --min-percent --mask --check   as for diff (--mask is in tile coordinates)
                                       # --cursor given to `before` is remembered for `after`.
 winshot diff A B                      # what changed between two PNGs, or two folders of tiles

@@ -807,7 +807,8 @@ agent can read before it opens any picture.
 - **Lossless crops, tile-sized pictures**: the comparison runs on the lossless crops of the
   saved tile cuts, never on the Claude-sized output, so downscaling can't hide or invent a
   change. The diff and sheet pictures are tile-sized. Where two tiles overlap, a changed pixel
-  counts in the earlier one only (upper, or left when tiles sit side by side).
+  counts in the earlier one only (upper, or left when tiles sit side by side). A `--mask`
+  applies to every tile, so one in the overlap hides that spot in both tiles.
 - **Saved cuts**: `before` writes `set.toml` (the target and the tile cuts). `after` reads it, so
   both sides are cut identically; if the frame size differs the cuts no longer fit and `after`
   stops (exit 2) rather than compare shifted tiles.
@@ -815,8 +816,9 @@ agent can read before it opens any picture.
   plain `winshot` shoots every display.
 - **Cursor** is off by default, so a pointer move is not a change. `before --cursor` is stored in
   `set.toml` and remembered for `after`.
-- **One run per set**: `before` and `after` hold a `.lock` file in the set folder; one older than
-  60 seconds was left by a crash and is taken over.
+- **One run per set**: `before` and `after` hold a `.winshot-lock` file in the set folder; one older than
+  60 seconds was left by a crash and is taken over. The file is stamped with the time the run's
+  `--delay` ends, so a long delay doesn't make a live lock look old.
 - **Red stays visible**: changed pixels are pure red on a faded grey copy of the before image.
   The picture is shrunk to the tile's size by box averaging, which would fade a 1 px change into
   the grey, so `shrink_picture` (`src/set.rs`) also paints every changed pixel solid red at the

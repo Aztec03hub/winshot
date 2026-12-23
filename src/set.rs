@@ -169,7 +169,7 @@ fn tier_name(t: tile::Tier) -> &'static str {
     }
 }
 
-fn make_set(name: &str, cursor: bool, target: Resolved,frame: &Frame, plan: &crate::ClaudePlan, shot: &crate::Shot) -> SetFile {
+fn make_set(name: &str, cursor: bool, target: Resolved, frame: &Frame, plan: &crate::ClaudePlan, shot: &crate::Shot) -> SetFile {
     let (tx, ty, tw, th) = plan.trim;
     let cuts = &plan.plan.cuts;
     let tiles = (0..cuts.spans.len())
@@ -225,7 +225,7 @@ fn tile_file(prefix: &str, i: usize, k: usize) -> String {
     }
 }
 
-/// Holds `.lock` in a set folder, so two runs can't write one set at once. Dropping it removes it.
+/// Holds `.winshot-lock` in a set folder, so two runs can't write one set at once. Dropping it removes it.
 #[derive(Debug)]
 struct Lock {
     path: PathBuf,
@@ -241,12 +241,14 @@ impl Drop for Lock {
     }
 }
 
-/// A lock older than this was left by a crashed run.
+/// A lock stamped longer ago than this was left by a crashed run.
 const STALE_LOCK: Duration = Duration::from_secs(60);
 
-fn lock(dir: &Path, name: &str) -> Result<Lock> {
+/// `delay` is the run's `--delay` in ms: the lock is stamped that far ahead, so the stale count
+/// starts when the capture really happens (a time in the future reads as fresh).
+fn lock(dir: &Path, name: &str, delay: u64) -> Result<Lock> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let path = dir.join(".lock");
+    let path = dir.join(".winshot-lock");
     let take = || std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
     let mut got = take();
     if got.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists) {
@@ -258,7 +260,19 @@ fn lock(dir: &Path, name: &str) -> Result<Lock> {
         got = take();
     }
     let token = format!("{} {}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-    got.and_then(|mut f| f.write_all(token.as_bytes())).with_context(|| format!("creating the lock {}", path.display()))?;
+    let written = got.and_then(|mut f| {
+        let done = f.write_all(token.as_bytes()).and_then(|()| {
+            let now = SystemTime::now();
+            f.set_modified(now.checked_add(Duration::from_millis(delay)).unwrap_or(now))
+        });
+        if done.is_err() {
+            // The file is ours but has no guard yet; left behind, it would block the next run.
+            drop(f);
+            let _ = std::fs::remove_file(&path);
+        }
+        done
+    });
+    written.with_context(|| format!("creating the lock {}", path.display()))?;
     Ok(Lock { path, token })
 }
 
@@ -344,7 +358,7 @@ fn write_before(dir: &Path, set: &SetFile, frame: &Frame, tiles: &[Frame]) -> Re
 
 fn before(a: &BeforeArgs) -> Result<String> {
     let dir = set_dir(&a.name, &a.out)?;
-    let _lock = lock(&dir, &a.name)?;
+    let _lock = lock(&dir, &a.name, a.delay)?;
     let ds = capture::displays()?;
     let (job, target) = capture_new(a, &ds)?;
     let shot = <crate::Cli as clap::Parser>::parse_from(["winshot"]).shot;
@@ -456,23 +470,24 @@ fn compare_after(dir: &Path, set: &SetFile, before: &Frame, after: &Frame, o: &O
             diff::blank(&mut a, &m);
             diff::blank(&mut b, &m);
         }
+        let mut c = diff::compare(&a, &b, o.threshold);
         // Rows (columns when wide) the tile before this one also holds are counted there, not here.
+        // They're taken out after comparing: painted before, the paint would read as content to the
+        // anti-aliasing test and could drop a 1 px line right after the strip.
         let mut shared = 0;
         if i > 0 {
             let (px, py, pw, ph) = cuts.source_rect(tw, th, i - 1);
-            let strip = if set.wide {
-                let w = (px + pw).saturating_sub(sx).min(sw);
-                shared = w * sh;
-                Mask { x: 0, y: 0, w: w.into(), h: sh.into() }
-            } else {
-                let h = (py + ph).saturating_sub(sy).min(sh);
-                shared = sw * h;
-                Mask { x: 0, y: 0, w: sw.into(), h: h.into() }
-            };
-            diff::blank(&mut a, &strip);
-            diff::blank(&mut b, &strip);
+            let (w, h) = if set.wide { ((px + pw).saturating_sub(sx).min(sw), sh) } else { (sw, (py + ph).saturating_sub(sy).min(sh)) };
+            shared = w * h;
+            // Comparing the strip with itself draws it the way unchanged pixels look.
+            let strip = a.crop(0, 0, w, h);
+            let plain = diff::compare(&strip, &strip, o.threshold).picture;
+            for y in 0..h as usize {
+                let row = &mut c.picture.rgb[y * sw as usize * 3..][..w as usize * 3];
+                c.count -= row.chunks_exact(3).filter(|p| *p == [255, 0, 0]).count();
+                row.copy_from_slice(&plain.rgb[y * w as usize * 3..][..w as usize * 3]);
+            }
         }
-        let c = diff::compare(&a, &b, o.threshold);
         let percent = c.count as f64 / (a.w as f64 * a.h as f64 - shared as f64).max(1.0) * 100.0;
         let changed = c.count > 0 && percent >= o.min_percent;
         let mut row = Row { tile: format!("{}of{k}", i + 1), before: tile_file("before", i, k), after: after_file, percent, regions: vec![], changed, pictures: vec![] };
@@ -500,7 +515,11 @@ fn compare_after(dir: &Path, set: &SetFile, before: &Frame, after: &Frame, o: &O
 
 fn after(a: &AfterArgs) -> Result<diff::Report> {
     let dir = set_dir(&a.name, &a.out)?;
-    let _lock = lock(&dir, &a.name)?;
+    // A mistyped name or --out must not leave a folder behind, and taking the lock creates one.
+    if !dir.join("set.toml").exists() {
+        load_set(&dir)?;
+    }
+    let _lock = lock(&dir, &a.name, a.delay)?;
     let set = load_set(&dir)?;
     // Before anything that can fail (window gone, capture error).
     clear_old(&dir, true)?;
@@ -745,8 +764,8 @@ mod tests {
             assert!(rows[1 + i].contains(&format!("before-{}of{k}.png", i + 1)) && rows[1 + i].contains(&format!("after-{}of{k}.png", i + 1)), "{}", r.text);
             assert!(d.join(format!("before-{}of{k}.png", i + 1)).exists() && d.join(format!("after-{}of{k}.png", i + 1)).exists());
             let changed = !rows[1 + i].ends_with("none");
-            // Tiles overlap only when a cut had no blank row; then a neighbour may show it too, but the last tile always does.
-            assert!(changed || i + 1 < k, "the last tile must hold the change: {}", r.text);
+            // The block is past every earlier tile's source rows, so only the last tile may show it.
+            assert_eq!(changed, i + 1 == k, "only the last tile holds the change: {}", r.text);
             assert_eq!(d.join(format!("diff-{}of{k}.png", i + 1)).exists(), changed);
         }
         assert!(r.text.contains(&format!("sheet-{k}of{k}.png")), "{}", r.text);
@@ -858,25 +877,25 @@ mod tests {
     #[test]
     fn a_second_run_waits_for_the_first() {
         let d = scratch("lock");
-        let first = lock(&d, "t").unwrap();
-        let e = lock(&d, "t").unwrap_err().to_string();
+        let first = lock(&d, "t", 0).unwrap();
+        let e = lock(&d, "t", 0).unwrap_err().to_string();
         assert!(e.starts_with("set 't' is in use by another winshot run (lock ") && e.ends_with("); try again in a moment"), "{e}");
         clear_old(&d, false).unwrap();
-        assert!(d.join(".lock").exists(), "clearing a set leaves its lock");
+        assert!(d.join(".winshot-lock").exists(), "clearing a set leaves its lock");
         drop(first);
-        lock(&d, "t").unwrap();
+        lock(&d, "t", 0).unwrap();
     }
 
     #[test]
     fn a_crashed_runs_lock_is_taken_over() {
         let d = scratch("old-lock");
-        let f = std::fs::File::create(d.join(".lock")).unwrap();
+        let f = std::fs::File::create(d.join(".winshot-lock")).unwrap();
         f.set_modified(SystemTime::now() - Duration::from_secs(300)).unwrap();
         drop(f);
-        let guard = lock(&d, "t").unwrap();
-        assert!(lock(&d, "t").is_err(), "the new lock is fresh");
+        let guard = lock(&d, "t", 0).unwrap();
+        assert!(lock(&d, "t", 0).is_err(), "the new lock is fresh");
         drop(guard);
-        assert!(!d.join(".lock").exists());
+        assert!(!d.join(".winshot-lock").exists());
     }
 
     /// A white 200x100 set cut into two tiles that share source rows 40..60, or columns 80..120 when `wide`.
@@ -926,13 +945,102 @@ mod tests {
         assert!(right.contains("0.00%") && right.ends_with("none"), "{right}");
     }
 
+    /// The strip must not be painted before comparing: the paint reads as content, so the
+    /// anti-aliasing test dropped a 1 px line right after it.
+    #[test]
+    fn a_thin_line_right_after_the_overlap_is_counted() {
+        for (tag, wide, line, percent) in [("line-row", false, (0, 60, 200, 1), "2.50%"), ("line-col", true, (120, 0, 1, 100), "1.25%")] {
+            let (d, set, before) = overlapping(tag, wide);
+            let mut after = before.clone();
+            paint(&mut after, line, [200, 200, 200]);
+            let r = compare_after(&d, &set, &before, &after, &opts()).unwrap();
+            let later = r.text.lines().nth(2).unwrap();
+            assert!(later.contains(percent) && !later.ends_with("none"), "{tag}: {}", r.text);
+        }
+    }
+
+    /// A change inside the strip isn't red in the later tile's picture, and the strip still shows
+    /// what's there (not a flat painted band).
+    #[test]
+    fn the_later_picture_shows_the_strip_as_unchanged() {
+        let (d, set, mut before) = overlapping("strip-picture", false);
+        paint(&mut before, (100, 45, 10, 10), [0, 0, 0]);
+        write_before(&d, &set, &before, &tile::apply_cuts(&before, &set.cuts(), Filter::Lanczos3).unwrap()).unwrap();
+        let mut after = before.clone();
+        paint(&mut after, (40, 45, 10, 10), [0, 0, 0]);
+        paint(&mut after, (40, 75, 10, 10), [0, 0, 0]);
+        compare_after(&d, &set, &before, &after, &opts()).unwrap();
+        let pic = decode_png(&std::fs::read(d.join("diff-2of2.png")).unwrap()).unwrap();
+        let px = |x: u32, y: u32| pic.rgb[((y * pic.w + x) * 3) as usize..][..3].to_vec();
+        assert_eq!(px(45, 80 - 40), [255, 0, 0]);
+        assert_eq!(px(45, 50 - 40), [255, 255, 255], "a change counted in the tile before isn't red here");
+        assert!(px(105, 50 - 40)[0] < 200, "the strip still shows its content");
+    }
+
+    /// Three tiles that share rows 30..40 and 60..70: a block at each seam is counted once.
+    #[test]
+    fn three_tiles_count_each_seam_once() {
+        let (d, mut set, before) = overlapping("three", false);
+        set.tiles = [(0, 40), (30, 70), (60, 100)].iter().map(|&(a, b)| TileRec { span_start: a, span_end: b, ..set.tiles[0].clone() }).collect();
+        set.validate().unwrap();
+        let mut after = before.clone();
+        paint(&mut after, (40, 30, 10, 10), [0, 0, 0]);
+        paint(&mut after, (40, 60, 10, 10), [0, 0, 0]);
+        let r = compare_after(&d, &set, &before, &after, &opts()).unwrap();
+        let rows: Vec<&str> = r.text.lines().skip(1).collect();
+        assert!(rows[0].contains("1.25%") && rows[1].contains("1.67%") && rows[2].ends_with("none"), "{}", r.text);
+    }
+
+    #[test]
+    fn a_long_delay_keeps_its_lock() {
+        let d = scratch("delay");
+        let (plan, set) = plan_and_set(&page(300, 1000), 1.0);
+        write_before(&d, &set, &page(300, 1000), &plan.plan.tiles).unwrap();
+        let _first = lock(&d, "t", 300_000).unwrap();
+        let stamp = std::fs::metadata(d.join(".winshot-lock")).unwrap().modified().unwrap();
+        assert!(stamp > SystemTime::now() + Duration::from_secs(290), "the 60 s count starts at the capture");
+        let e = lock(&d, "t", 0).unwrap_err().to_string();
+        assert!(e.contains("in use by another winshot run"), "{e}");
+        let a = AfterArgs { name: "t".into(), out: Some(d.clone()), cursor: false, delay: 0, sheet: false, threshold: 0.1, min_percent: 0.0, masks: vec![], check: true };
+        assert!(after(&a).unwrap_err().to_string().contains("in use"));
+        assert_eq!(after_main(a), 2);
+    }
+
+    #[test]
+    fn a_mistyped_after_leaves_no_folder() {
+        let d = scratch("typo").join("nothing");
+        let a = AfterArgs { name: "t".into(), out: Some(d.clone()), cursor: false, delay: 0, sheet: false, threshold: 0.1, min_percent: 0.0, masks: vec![], check: false };
+        let e = after(&a).unwrap_err().to_string();
+        assert!(e.starts_with("no set in "), "{e}");
+        assert!(!d.exists(), "after must not create the set folder");
+    }
+
+    /// `after` clears its old pictures before anything that can fail, here a window that's gone.
+    #[test]
+    fn after_clears_old_pictures_before_the_capture() {
+        let d = scratch("early-clear");
+        let frame = page(300, 1000);
+        let (plan, set) = plan_and_set(&frame, 1.0);
+        write_before(&d, &set, &frame, &plan.plan.tiles).unwrap();
+        let ghost = SetFile { target: Resolved::Window { hwnd: "0x1".into(), title: "Ghost".into() }, ..set };
+        std::fs::write(d.join("set.toml"), toml::to_string(&ghost).unwrap()).unwrap();
+        for f in ["after.png", "diff.png"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        let a = AfterArgs { name: "t".into(), out: Some(d.clone()), cursor: false, delay: 0, sheet: false, threshold: 0.1, min_percent: 0.0, masks: vec![], check: false };
+        let e = after(&a).unwrap_err().to_string();
+        assert!(e.contains("is gone"), "{e}");
+        assert!(!d.join("after.png").exists() && !d.join("diff.png").exists(), "old pictures are left over");
+        assert!(d.join("full-before.png").exists());
+    }
+
     #[test]
     fn a_taken_over_lock_is_left_alone() {
         let d = scratch("taken-over");
-        let first = lock(&d, "t").unwrap();
-        std::fs::write(d.join(".lock"), "another run").unwrap();
+        let first = lock(&d, "t", 0).unwrap();
+        std::fs::write(d.join(".winshot-lock"), "another run").unwrap();
         drop(first);
-        assert!(d.join(".lock").exists(), "a run must not remove a lock it doesn't own");
+        assert!(d.join(".winshot-lock").exists(), "a run must not remove a lock it doesn't own");
     }
 
     #[test]
