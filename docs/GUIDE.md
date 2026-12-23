@@ -62,8 +62,8 @@ winshot diff a.png b.png --sheet                # two existing PNGs, or two fold
 ```
 
 Read the table `diff` and `after` print first; open `diff-N.png` only for tiles marked CHANGED.
-`--out`, `--cursor` and `--delay` apply to both `before` and `after` (pass `--cursor` to both or
-neither). Files live in `%LOCALAPPDATA%\winshot\diffs\<name>\` (`full-before.png`,
+`--out`, `--cursor` and `--delay` apply to both `before` and `after` (`--cursor` given to `before`
+is remembered for `after`). A `.lock` file stops two runs from writing one set at once. Files live in `%LOCALAPPDATA%\winshot\diffs\<name>\` (`full-before.png`,
 `before-NofK.png`, `set.toml`, then after, `diff-` and `sheet-` pictures); `diff A B` writes its
 pictures in the folder of B, or `--out DIR`.
 

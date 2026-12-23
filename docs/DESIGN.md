@@ -810,7 +810,10 @@ agent can read before it opens any picture.
   stops (exit 2) rather than compare shifted tiles.
 - **Default target**: no target flag means the primary display only. A set is one target, and
   plain `winshot` shoots every display.
-- **Cursor** is off by default, so a pointer move is not a change.
+- **Cursor** is off by default, so a pointer move is not a change. `before --cursor` is stored in
+  `set.toml` and remembered for `after`.
+- **One run per set**: `before` and `after` hold a `.lock` file in the set folder; one older than
+  60 seconds was left by a crash and is taken over.
 - **Red stays visible**: changed pixels are pure red on a faded grey copy of the before image.
   The picture is shrunk to the tile's size by box averaging, which would fade a 1 px change into
   the grey, so `shrink_picture` (`src/set.rs`) also paints every changed pixel solid red at the

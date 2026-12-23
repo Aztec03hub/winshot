@@ -12,7 +12,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 #[derive(Args)]
 #[group(id = "target", multiple = false)]
@@ -137,6 +137,9 @@ pub struct SetFile {
     scaled_w: u32,
     scaled_h: u32,
     wide: bool,
+    /// `before --cursor`, so `after` captures the same way. Older sets don't have it.
+    #[serde(default)]
+    cursor: bool,
     target: Resolved,
     #[serde(rename = "tile")]
     tiles: Vec<TileRec>,
@@ -165,7 +168,7 @@ fn tier_name(t: tile::Tier) -> &'static str {
     }
 }
 
-fn make_set(name: &str, target: Resolved, frame: &Frame, plan: &crate::ClaudePlan, shot: &crate::Shot) -> SetFile {
+fn make_set(name: &str, cursor: bool, target: Resolved,frame: &Frame, plan: &crate::ClaudePlan, shot: &crate::Shot) -> SetFile {
     let (tx, ty, tw, th) = plan.trim;
     let cuts = &plan.plan.cuts;
     let tiles = (0..cuts.spans.len())
@@ -190,6 +193,7 @@ fn make_set(name: &str, target: Resolved, frame: &Frame, plan: &crate::ClaudePla
         scaled_w: cuts.scaled.0,
         scaled_h: cuts.scaled.1,
         wide: cuts.wide,
+        cursor,
         target,
         tiles,
     }
@@ -218,6 +222,36 @@ fn tile_file(prefix: &str, i: usize, k: usize) -> String {
     } else {
         format!("{prefix}-{}of{k}.png", i + 1)
     }
+}
+
+/// Holds `.lock` in a set folder, so two runs can't write one set at once. Dropping it removes it.
+#[derive(Debug)]
+struct Lock(PathBuf);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A lock older than this was left by a crashed run.
+const STALE_LOCK: Duration = Duration::from_secs(60);
+
+fn lock(dir: &Path, name: &str) -> Result<Lock> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join(".lock");
+    let take = || std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
+    let mut got = take();
+    if got.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists) {
+        // ponytail: two runs that find the same stale lock at once can both take it; that needs a
+        // crash first. An OS file lock would close it.
+        let stale = std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|age| age >= STALE_LOCK));
+        ensure!(stale, "set '{name}' is in use by another winshot run (lock {}); try again in a moment", path.display());
+        std::fs::remove_file(&path).with_context(|| format!("removing the old lock {}", path.display()))?;
+        got = take();
+    }
+    got.with_context(|| format!("creating the lock {}", path.display()))?;
+    Ok(Lock(path))
 }
 
 /// Files a set writes (and nothing else is ever deleted from a set folder).
@@ -302,11 +336,12 @@ fn write_before(dir: &Path, set: &SetFile, frame: &Frame, tiles: &[Frame]) -> Re
 
 fn before(a: &BeforeArgs) -> Result<String> {
     let dir = set_dir(&a.name, &a.out)?;
+    let _lock = lock(&dir, &a.name)?;
     let ds = capture::displays()?;
     let (job, target) = capture_new(a, &ds)?;
     let shot = <crate::Cli as clap::Parser>::parse_from(["winshot"]).shot;
     let plan = crate::claude_plan(&shot, &ds, &crate::calibrate::load(), &job)?;
-    let set = make_set(&a.name, target, &job.frame, &plan, &shot);
+    let set = make_set(&a.name, a.cursor, target, &job.frame, &plan, &shot);
     write_before(&dir, &set, &job.frame, &plan.plan.tiles)
 }
 
@@ -391,6 +426,8 @@ fn shrink_picture(pic: &Frame, cuts: &Cuts, (fw, fh): (u32, u32), i: usize) -> R
 
 /// The slow half of `after`, with both frames in memory: cut, write, compare the lossless crops.
 fn compare_after(dir: &Path, set: &SetFile, before: &Frame, after: &Frame, o: &Opts) -> Result<diff::Report> {
+    // Before the size checks: a run that fails must not leave the last run's pictures behind.
+    clear_old(dir, true)?;
     same_size("before", set, before)?;
     same_size("after", set, after)?;
     let (tx, ty, tw, th) = set.trim();
@@ -398,7 +435,6 @@ fn compare_after(dir: &Path, set: &SetFile, before: &Frame, after: &Frame, o: &O
     let k = cuts.spans.len();
     let (trim_before, trim_after) = (before.crop(tx, ty, tw, th), after.crop(tx, ty, tw, th));
     let (tiles_before, tiles_after) = (tile::apply_cuts(&trim_before, &cuts, Filter::Lanczos3)?, tile::apply_cuts(&trim_after, &cuts, Filter::Lanczos3)?);
-    clear_old(dir, true)?;
     save(dir, "full-after.png", after)?;
     let mut rows = Vec::new();
     for i in 0..k {
@@ -440,10 +476,13 @@ fn compare_after(dir: &Path, set: &SetFile, before: &Frame, after: &Frame, o: &O
 
 fn after(a: &AfterArgs) -> Result<diff::Report> {
     let dir = set_dir(&a.name, &a.out)?;
+    let _lock = lock(&dir, &a.name)?;
     let set = load_set(&dir)?;
+    // Before anything that can fail (window gone, capture error).
+    clear_old(&dir, true)?;
     let full_before = dir.join("full-before.png");
     let before = decode_png(&std::fs::read(&full_before).with_context(|| format!("reading {}", full_before.display()))?)?;
-    let frame = recapture(&set.target, a.cursor, a.delay)?;
+    let frame = recapture(&set.target, set.cursor || a.cursor, a.delay)?;
     let opts = Opts { sheet: a.sheet, threshold: a.threshold, min_percent: a.min_percent, masks: a.masks.clone() };
     compare_after(&dir, &set, &before, &frame, &opts)
 }
@@ -522,7 +561,7 @@ mod tests {
         shot.text_scale = Some(text_scale);
         let job = crate::Job { frame: frame.clone(), displays: vec![], rect: Rect { x: 0, y: 0, w: 0, h: 0 }, label: "test".into(), suffix: None };
         let plan = crate::claude_plan(&shot, &[], &Default::default(), &job).unwrap();
-        let set = make_set("t", Resolved::Region { x: 0, y: 0, w: frame.w, h: frame.h }, frame, &plan, &shot);
+        let set = make_set("t", false, Resolved::Region { x: 0, y: 0, w: frame.w, h: frame.h }, frame, &plan, &shot);
         (plan, set)
     }
 
@@ -540,6 +579,7 @@ mod tests {
             Resolved::Region { x: -400, y: 2000, w: 1200, h: 500 },
         ] {
             set.target = target;
+            set.cursor = !set.cursor;
             let text = toml::to_string(&set).unwrap();
             let back: SetFile = toml::from_str(&text).unwrap();
             assert_eq!(back, set, "{text}");
@@ -745,6 +785,74 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A run that fails on the size must not leave the last run's pictures to be read as its own.
+    #[test]
+    fn a_failed_after_leaves_no_stale_pictures() {
+        let d = scratch("stale");
+        let frame = page(300, 1000);
+        let (plan, set) = plan_and_set(&frame, 1.0);
+        write_before(&d, &set, &frame, &plan.plan.tiles).unwrap();
+        let old = ["after.png", "diff.png", "sheet.png", "full-after.png"];
+        for f in old {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        let e = compare_after(&d, &set, &frame, &page(300, 999), &opts()).unwrap_err().to_string();
+        assert!(e.contains("300x999"), "{e}");
+        for f in old {
+            assert!(!d.join(f).exists(), "{f} is left over");
+        }
+        for f in ["before.png", "full-before.png", "set.toml"] {
+            assert!(d.join(f).exists(), "{f} is gone");
+        }
+    }
+
+    #[test]
+    fn a_good_after_drops_an_older_tile_count() {
+        let d = scratch("tile-count");
+        let frame = page(300, 1000);
+        let (plan, set) = plan_and_set(&frame, 1.0);
+        assert_eq!(plan.plan.tiles.len(), 1);
+        write_before(&d, &set, &frame, &plan.plan.tiles).unwrap();
+        for f in ["after-1of3.png", "diff-2of3.png"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        compare_after(&d, &set, &frame, &frame, &opts()).unwrap();
+        assert!(!d.join("after-1of3.png").exists() && !d.join("diff-2of3.png").exists());
+    }
+
+    #[test]
+    fn a_set_without_a_cursor_field_loads_as_false() {
+        let (_, set) = plan_and_set(&page(300, 1000), 1.0);
+        let text = toml::to_string(&set).unwrap();
+        let old = text.replace("cursor = false\n", "");
+        assert_ne!(old, text);
+        assert!(!toml::from_str::<SetFile>(&old).unwrap().cursor);
+    }
+
+    #[test]
+    fn a_second_run_waits_for_the_first() {
+        let d = scratch("lock");
+        let first = lock(&d, "t").unwrap();
+        let e = lock(&d, "t").unwrap_err().to_string();
+        assert!(e.starts_with("set 't' is in use by another winshot run (lock ") && e.ends_with("); try again in a moment"), "{e}");
+        clear_old(&d, false).unwrap();
+        assert!(d.join(".lock").exists(), "clearing a set leaves its lock");
+        drop(first);
+        lock(&d, "t").unwrap();
+    }
+
+    #[test]
+    fn a_crashed_runs_lock_is_taken_over() {
+        let d = scratch("old-lock");
+        let f = std::fs::File::create(d.join(".lock")).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(300)).unwrap();
+        drop(f);
+        let guard = lock(&d, "t").unwrap();
+        assert!(lock(&d, "t").is_err(), "the new lock is fresh");
+        drop(guard);
+        assert!(!d.join(".lock").exists());
     }
 
     #[test]
