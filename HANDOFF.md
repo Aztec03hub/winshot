@@ -128,6 +128,17 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   Replay of 200 records, installed exe vs new (`target/lower/check.sh` does suite, build
   and replay; outputs beside it): two images 14 -> 13, one px from flipping 21 -> 10, two
   px 52 -> 15.
+- **BUILT, reviewed, NOT installed, NOT pushed (2026-12-22 evening): the five before/after
+  gaps** (Phil asked for them): failed `after` leaves no stale pictures, `.winshot-lock`
+  with an ownership token and a delay-aware stale time, a tile overlap counted in the
+  earlier tile only, `--cursor` stored in `set.toml`, `after` on a missing set creates
+  nothing. Plans `target/split-plans/u14-set-gaps.md`, `u15-set-gaps-lows.md`; review
+  `set-gaps-review1.md` (Opus: Lows only, fixed in U15, no second review per the
+  small-change rule). Local main 495158b + handoff: 182 tests pass on the desktop
+  (`fleetjob run winshot 1 --on desktop`), release build clean, live before/after on the
+  taskbar clock with the new exe found the minute change. A push ask is open (see
+  `ask list`). The live loop WITH A CLICK (agent-cursor) is still not run: it drives
+  Phil's desktop and needs his go.
 - **Lows left on purpose:** `framed()` misses rounded-corner and folded-corner frames (none
   in the records); the late-minimize wiring has no test (needs a real window); IDEA-326
   needs a live capture with Phil.
