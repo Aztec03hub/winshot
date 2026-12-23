@@ -173,8 +173,9 @@ pub struct Line {
     /// Each word's own box (x, y, w, h), parallel to `words`; empty in hand-built lines.
     pub wr: Vec<(f32, f32, f32, f32)>,
     /// Rows of the line's main body of ink (capital or digit height), measured on the pixels; None when not measured.
-    /// For Text lines the reading is the band of dense rows (about the x-height), kept for the
-    /// record only: `real` and `guessed` ignore it.
+    /// For Text lines the reading is the band of dense rows of the all-lowercase words (about
+    /// the x-height); `real` uses it to raise a full-height estimate, within a cap. `guessed`
+    /// ignores it.
     pub ink: Option<f32>,
     /// The line's first word sits inside an icon frame (`frame::framed` on its box), so it's
     /// an icon's label, not text. Set after OCR; false in hand-built lines.
@@ -195,8 +196,20 @@ impl Line {
     /// estimate and the box over the plain ratio (ink can't be taller than its box). The
     /// reading is never thrown away: a correct reading with a tight OCR box used to fall
     /// back to the worst case (measured 2026-12-10: ink 17, box 18 read 12.4 px, not 18.9).
+    /// A lowercase line's reading over `TEXT_X_SHARE` can only raise the box estimate, up to
+    /// box / `TEXT_RAISE_CAP`: OCR boxes often stop short of the full height the worst-case
+    /// ratio assumes. It's ignored for x-height-only lines and when it's too tall for the box.
     pub fn real(&self) -> f64 {
         let (boxed, stretched_plain) = self.ink_floor();
+        if Shape::of(&self.words) == Shape::Text {
+            let h = self.h as f64;
+            return match self.ink.map(f64::from) {
+                Some(ink) if text_box_ratio(&self.words) > TEXT_X_SHARE && ink <= TEXT_INK_MAX_VS_BOX * h => {
+                    (ink / TEXT_X_SHARE).clamp(boxed, (h / TEXT_RAISE_CAP).max(boxed))
+                }
+                _ => boxed,
+            };
+        }
         match (self.ink, stretched_plain) {
             (Some(ink), Some(plain)) => (ink as f64 / plain).clamp(boxed, self.h as f64 / plain),
             _ => boxed,
@@ -333,18 +346,43 @@ fn line_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<
     got.get(got.len().checked_sub(1)? / 2).copied()
 }
 
+/// `line_ink` over the words that hold lowercase letters only (no capital, no digit;
+/// punctuation is fine): their dense band of ink is the x-height.
+fn text_line_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<f32> {
+    if wr.len() != words.len() {
+        return None;
+    }
+    let lower = |w: &str| {
+        w.chars().filter(|c| c.is_alphabetic()).count() >= INK_WORD_MIN_CHARS
+            && w.chars().all(|c| !c.is_numeric() && (!c.is_alphabetic() || c.is_lowercase()))
+    };
+    let (words, wr): (Vec<String>, Vec<_>) = words.iter().cloned().zip(wr.iter().copied()).filter(|(w, _)| lower(w)).unzip();
+    line_ink(f, &words, &wr)
+}
+
 /// `line_ink` of a line that `needs_ink`.
 fn measured_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<f32> {
     needs_ink(words).then(|| line_ink(f, words, wr)).flatten()
 }
 
-/// At most this many lowercase lines get a pixel reading for the record: the ones with
+/// At most this many lowercase lines get a pixel reading: the ones with
 /// the smallest boxes, since they're the ones that can set the scale. (All ~200 lines
 /// cost about 125 ms on a 3840x2400 frame, measured 2026-12-10; 40 is about 25 ms.)
 const TEXT_INK_LINES: usize = 40;
 
+/// The largest share of a lowercase line's full height (ascender top to descender bottom)
+/// that its x-height takes: 0.513 to 0.556 measured on Consolas and Segoe UI (`text_box_ratio`).
+/// A reading divided by it is the smallest height the text can have.
+const TEXT_X_SHARE: f64 = 0.556;
+/// The box of a line missing its descenders (or its ascenders) over its full height, from
+/// `text_box_ratio`: the most a full-height estimate may be raised by a reading (29%).
+const TEXT_RAISE_CAP: f64 = 0.778;
+/// A lowercase reading above this share of the box measured something taller than
+/// x-height letters (a line that is mostly capitals read 17 in a 17 px box), and is ignored.
+const TEXT_INK_MAX_VS_BOX: f64 = 0.75;
+
 /// Gives the `TEXT_INK_LINES` smallest-box Text lines (at least `INK_MIN_CHARS` letters
-/// or digits, no reading yet) an ink reading. Record data only: no decision reads it.
+/// or digits, no reading yet) an ink reading from their all-lowercase words; `real` reads it.
 fn record_text_ink(f: &Frame, lines: &mut [Line]) {
     let mut idx: Vec<usize> = (0..lines.len())
         .filter(|&i| {
@@ -355,7 +393,7 @@ fn record_text_ink(f: &Frame, lines: &mut [Line]) {
         .collect();
     idx.sort_by(|&a, &b| lines[a].h.total_cmp(&lines[b].h)); // stable: ties keep OCR order
     for &i in idx.iter().take(TEXT_INK_LINES) {
-        lines[i].ink = line_ink(f, &lines[i].words, &lines[i].wr);
+        lines[i].ink = text_line_ink(f, &lines[i].words, &lines[i].wr);
     }
 }
 
@@ -1473,10 +1511,48 @@ mod tests {
     }
 
     #[test]
-    fn a_text_lines_ink_is_for_the_record_only() {
-        let (a, b) = (with_ink(&["select", "name"], 18.0, None), with_ink(&["select", "name"], 18.0, Some(9.0)));
-        assert_eq!(a.real(), b.real());
-        assert!(!a.guessed() && !b.guessed());
+    fn a_text_lines_ink_raises_a_full_height_estimate_within_a_cap() {
+        let full: &[&str] = &["select", "name", "from", "orders_x"];
+        let real = |w: &[&str], h: f32, ink: Option<f32>| with_ink(w, h, ink).real();
+        for (h, ink, want) in [
+            (16.0, Some(11.0), 11.0 / 0.556),
+            (16.0, Some(12.0), 16.0 / 0.778),
+            (16.0, Some(13.0), 16.0),
+            (23.0, Some(13.0), 13.0 / 0.556),
+            (23.0, Some(9.0), 23.0),
+            (17.0, Some(17.0), 17.0),
+            (16.0, None, 16.0),
+        ] {
+            let got = real(full, h, ink);
+            assert!((got - want).abs() < 1e-9, "h {h} ink {ink:?}: {got} != {want}");
+        }
+        assert!((real(&["some", "more", "rows"], 9.0, Some(9.0)) - 9.0 / 0.556).abs() < 1e-9, "x-height only");
+        assert!((real(&["little", "bit"], 14.0, Some(10.0)) - 14.0 / 0.778).abs() < 1e-9, "ascenders only");
+        for ink in [None, Some(9.0), Some(11.0)] {
+            assert!(!with_ink(full, 16.0, ink).guessed(), "{ink:?}");
+        }
+    }
+
+    #[test]
+    fn text_line_ink_measures_all_lowercase_words_only() {
+        // Words 1 and 2 hold 9-row stems, word 3 holds 16-row stems.
+        let r: Vec<_> = (0..3u32).flat_map(|w| (0..8).map(move |i| (120 * w + 4 + 14 * i, 4, 2, if w == 2 { 16 } else { 9 }))).collect();
+        let f = glyph_frame(360, 24, [255; 3], [20; 3], &r);
+        let wr: Vec<_> = (0..3).map(|w| (120.0 * w as f32, 0.0, 120.0, 24.0)).collect();
+        assert_eq!(text_line_ink(&f, &words(&["alpha", "beta,", "Mixed9"]), &wr), Some(9.0));
+        assert_eq!(text_line_ink(&f, &words(&["Mixed9"]), &wr[2..]), None);
+        assert_eq!(text_line_ink(&f, &words(&["alpha", "beta"]), &wr), None);
+    }
+
+    #[test]
+    fn a_text_reading_eases_the_scale() {
+        let need = |ink: Option<f32>| {
+            let mut lines: Vec<Line> = (0..40).map(|_| line(30.0, "body text of the document here")).collect();
+            lines.extend((0..6).map(|_| Line { ink, ..line(16.0, "note: see orders_x (new)") }));
+            shape_scale(&lines).unwrap().0
+        };
+        assert!((need(None) - 0.5625).abs() < 0.005, "{}", need(None));
+        assert!((need(Some(11.0)) - 0.455).abs() < 0.005, "{}", need(Some(11.0)));
     }
 
     #[test]
