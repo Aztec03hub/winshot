@@ -149,9 +149,9 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   (`frame-962` vs `frame-963`: 20.52% in 9 regions). `before`/`after` against a live window is
   proven by tests and one smoke run, but no agent has run the full capture, click, capture, read
   loop yet. video-studio is expected to be first; fix anything it finds.
-- **Known low gaps from review round 7:** four fixed (2026-12-22: stale pictures after a failed
-  `after` or a tile-count change, no lock, `--cursor` not stored). Still open: overlapping tiles
-  can count one changed pixel twice (side-by-side tiles of wide captures need a ruling).
+- **Known low gaps from review round 7:** all five fixed (2026-12-22: stale pictures after a
+  failed `after` or a tile-count change, no lock, double counting in tile overlaps, `--cursor`
+  not stored).
 - **Markdown for Phil** goes as a rendered tailnet link. `winshot-docs.service` (`studio serve`,
   port 8162) serves the repo folder, so `HANDOFF.md` is
   `http://msi-wsl.tail6c27f6.ts.net:8162/HANDOFF.md` and the docs are under `/docs/`. Open the

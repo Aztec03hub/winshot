@@ -121,7 +121,7 @@ winshot after --name N                # same target and cuts again, diffed on th
       --out DIR             the set folder (default %LOCALAPPDATA%\winshot\diffs\N)
                                       # --out, --cursor and --delay MS apply to both before and after; a .lock file keeps two runs off one set
       --sheet --threshold --min-percent --mask --check   as for diff (--mask is in tile coordinates)
-                                      # Tiles can overlap by a few rows (where no blank row allowed a clean cut), so one changed pixel may count in two tiles. --cursor given to `before` is remembered for `after`.
+                                      # --cursor given to `before` is remembered for `after`.
 winshot diff A B                      # what changed between two PNGs, or two folders of tiles
       --out DIR             where diff-<name>.png goes (default: the folder of B)
       --sheet               also write sheet-<name>.png: before | after | diff, 8 px gap

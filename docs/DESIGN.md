@@ -804,7 +804,8 @@ agent can read before it opens any picture.
   channel are fine).
 - **Lossless crops, tile-sized pictures**: the comparison runs on the lossless crops of the
   saved tile cuts, never on the Claude-sized output, so downscaling can't hide or invent a
-  change. The diff and sheet pictures are tile-sized.
+  change. The diff and sheet pictures are tile-sized. Where two tiles overlap, a changed pixel
+  counts in the earlier one only (upper, or left when tiles sit side by side).
 - **Saved cuts**: `before` writes `set.toml` (the target and the tile cuts). `after` reads it, so
   both sides are cut identically; if the frame size differs the cuts no longer fit and `after`
   stops (exit 2) rather than compare shifted tiles.

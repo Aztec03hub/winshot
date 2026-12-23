@@ -11,6 +11,7 @@ use crate::tile::{self, Cuts};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use clap::Args;
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -226,11 +227,17 @@ fn tile_file(prefix: &str, i: usize, k: usize) -> String {
 
 /// Holds `.lock` in a set folder, so two runs can't write one set at once. Dropping it removes it.
 #[derive(Debug)]
-struct Lock(PathBuf);
+struct Lock {
+    path: PathBuf,
+    token: String,
+}
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // Another run may have taken this lock over as stale; then it's theirs to remove.
+        if std::fs::read_to_string(&self.path).is_ok_and(|t| t == self.token) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -250,8 +257,9 @@ fn lock(dir: &Path, name: &str) -> Result<Lock> {
         std::fs::remove_file(&path).with_context(|| format!("removing the old lock {}", path.display()))?;
         got = take();
     }
-    got.with_context(|| format!("creating the lock {}", path.display()))?;
-    Ok(Lock(path))
+    let token = format!("{} {}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    got.and_then(|mut f| f.write_all(token.as_bytes())).with_context(|| format!("creating the lock {}", path.display()))?;
+    Ok(Lock { path, token })
 }
 
 /// Files a set writes (and nothing else is ever deleted from a set folder).
@@ -448,8 +456,24 @@ fn compare_after(dir: &Path, set: &SetFile, before: &Frame, after: &Frame, o: &O
             diff::blank(&mut a, &m);
             diff::blank(&mut b, &m);
         }
+        // Rows (columns when wide) the tile before this one also holds are counted there, not here.
+        let mut shared = 0;
+        if i > 0 {
+            let (px, py, pw, ph) = cuts.source_rect(tw, th, i - 1);
+            let strip = if set.wide {
+                let w = (px + pw).saturating_sub(sx).min(sw);
+                shared = w * sh;
+                Mask { x: 0, y: 0, w: w.into(), h: sh.into() }
+            } else {
+                let h = (py + ph).saturating_sub(sy).min(sh);
+                shared = sw * h;
+                Mask { x: 0, y: 0, w: sw.into(), h: h.into() }
+            };
+            diff::blank(&mut a, &strip);
+            diff::blank(&mut b, &strip);
+        }
         let c = diff::compare(&a, &b, o.threshold);
-        let percent = c.count as f64 / (a.w as f64 * a.h as f64) * 100.0;
+        let percent = c.count as f64 / (a.w as f64 * a.h as f64 - shared as f64).max(1.0) * 100.0;
         let changed = c.count > 0 && percent >= o.min_percent;
         let mut row = Row { tile: format!("{}of{k}", i + 1), before: tile_file("before", i, k), after: after_file, percent, regions: vec![], changed, pictures: vec![] };
         if changed {
@@ -853,6 +877,62 @@ mod tests {
         assert!(lock(&d, "t").is_err(), "the new lock is fresh");
         drop(guard);
         assert!(!d.join(".lock").exists());
+    }
+
+    /// A white 200x100 set cut into two tiles that share source rows 40..60, or columns 80..120 when `wide`.
+    fn overlapping(tag: &str, wide: bool) -> (PathBuf, SetFile, Frame) {
+        let d = scratch(tag);
+        let before = Frame { w: 200, h: 100, rgb: vec![255; 200 * 100 * 3] };
+        let (plan, mut set) = plan_and_set(&before, 1.0);
+        write_before(&d, &set, &before, &plan.plan.tiles).unwrap();
+        set.wide = wide;
+        let spans = if wide { [(0, 120), (80, 200)] } else { [(0, 60), (40, 100)] };
+        set.tiles = spans.iter().map(|&(a, b)| TileRec { span_start: a, span_end: b, ..set.tiles[0].clone() }).collect();
+        set.validate().unwrap();
+        (d, set, before)
+    }
+
+    /// The report's two tile rows after painting one black 10x10 block at (x, y).
+    fn two_rows((d, set, before): &(PathBuf, SetFile, Frame), x: u32, y: u32) -> (String, String) {
+        let mut after = before.clone();
+        paint(&mut after, (x, y, 10, 10), [0, 0, 0]);
+        let r = compare_after(d, set, before, &after, &opts()).unwrap();
+        let mut rows = r.text.lines().skip(1).map(String::from);
+        (rows.next().unwrap(), rows.next().unwrap())
+    }
+
+    #[test]
+    fn a_change_in_the_overlap_counts_in_the_upper_tile_only() {
+        let s = overlapping("overlap", false);
+        let (upper, lower) = two_rows(&s, 40, 45);
+        assert!(upper.contains("0.83%") && !upper.ends_with("none"), "{upper}");
+        assert!(lower.contains("0.00%") && lower.ends_with("none"), "{lower}");
+    }
+
+    #[test]
+    fn a_change_below_the_overlap_is_still_found() {
+        let s = overlapping("below", false);
+        let (upper, lower) = two_rows(&s, 40, 75);
+        assert!(upper.ends_with("none"), "{upper}");
+        // 100 of the 40 rows x 200 px that are the lower tile's own.
+        assert!(lower.contains("1.25%") && !lower.ends_with("none"), "{lower}");
+    }
+
+    #[test]
+    fn side_by_side_overlap_counts_in_the_left_tile_only() {
+        let s = overlapping("overlap-wide", true);
+        let (left, right) = two_rows(&s, 95, 40);
+        assert!(left.contains("0.83%") && !left.ends_with("none"), "{left}");
+        assert!(right.contains("0.00%") && right.ends_with("none"), "{right}");
+    }
+
+    #[test]
+    fn a_taken_over_lock_is_left_alone() {
+        let d = scratch("taken-over");
+        let first = lock(&d, "t").unwrap();
+        std::fs::write(d.join(".lock"), "another run").unwrap();
+        drop(first);
+        assert!(d.join(".lock").exists(), "a run must not remove a lock it doesn't own");
     }
 
     #[test]
