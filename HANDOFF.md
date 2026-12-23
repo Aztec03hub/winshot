@@ -107,7 +107,13 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   one image at full size. 1920x1080 (33 presses): all one image. `framed` fired on 306
   lines in 70 records: 303 are the same 3-capital 11 px icon word (the SQL file icon), 3
   are other short words at 21 to 22 px (harmless: too big to set a scale).
-- **BUILT, reviewed clean, NOT installed, NOT pushed: lowercase sized from its pixels
+- **INSTALLED and PUSHED 2026-12-22 (ASK-2275 A): origin/main = abdd60e.** Phil installed
+  at about 8:00 PM and pressed three times: 1920x1080 x0.900, laptop x0.450 (flips at -4),
+  remote desktop with the SQL file tree x0.429 (margin over 4 px); all one image, all
+  legible, replay matches live. The desktop ran the suite on abdd60e by the bundle route:
+  167 passed. NEXT: after a day of presses, replay the version 2 records
+  (`target/lower/check.sh` shows how) and report margins and any split to Phil.
+- **Lowercase sized from its pixels
   (ASK-2261, Phil ruled A 2026-12-22).** Design `docs/DESIGN-lowercase-ink.md`. Local main
   holds U9 to U13: the rule, the `--no-restore` and replay review leftovers, and two rounds
   of review fixes. Rule as built: a full-height lowercase line gets a reading from its words
@@ -122,8 +128,6 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   Replay of 200 records, installed exe vs new (`target/lower/check.sh` does suite, build
   and replay; outputs beside it): two images 14 -> 13, one px from flipping 21 -> 10, two
   px 52 -> 15.
-  NEXT: Phil runs `./install.sh`; after a day of presses replay the new (version 2) records,
-  which is the real acceptance. A push ask is filed (see `ask list`).
 - **Lows left on purpose:** `framed()` misses rounded-corner and folded-corner frames (none
   in the records); the late-minimize wiring has no test (needs a real window); IDEA-326
   needs a live capture with Phil.
