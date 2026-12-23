@@ -189,6 +189,26 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   flipping). Step 1 is analysing the 200 records' lowercase ink readings against their boxes
   (script and output in git-ignored `target/lower/`), then a design doc for Phil
   (`docs/DESIGN-lowercase-ink.md`, shown at :8162, with an ask), then units.
+  DONE so far: analysis (`target/lower/analyse.py`, `effect.py`: lowercase binds 154 of 161
+  laptop presses; 82 one-image presses within 1.6 px of the limit, 12 with the new rule;
+  splits 8 -> 6, the 6 have real 10 to 16 px text). Design committed
+  (`docs/DESIGN-lowercase-ink.md`, dfe89f4, NOT pushed) and ASK-2261 filed (open, P2).
+  Plan `target/split-plans/u9-lowercase-ink.md`; a `sonnet-low-lean` implementer is running
+  on branch `u9-lowercase-ink` (build folder `target-u9`; delete it afterwards). NEXT when it
+  reports: merge to local main ONLY IF ASK-2261 is ruled A (else keep the branch), run the
+  suite via `fleetjob here --workers 8 --label "winshot tests" -- ./build.sh test`, build a
+  local exe (not installed) and run `winshot replay --jitter` over all records
+  (`C:\Users\plafayette\AppData\Local\winshot\records`), compare with
+  `target/split-plans/replay-200.txt`, then one `opus-medium-lean` review (no model on the
+  call), then tell Phil it's ready to install. Old records hold readings taken over all
+  words; new ones will hold all-lowercase-word readings.
+  OTHER WORK LEFT (Phil: "don't stop until it's all finished"): Lows from the reviews not
+  yet fixed (no-restore: re-check IsIconic when a capture fails so the race exits 3; a test
+  that fails if capture_one_window ignores the flag; GUIDE wording; `--jitter` moves boxes
+  but not ink; `relaxed_how` count overstates; frame shapes `framed()` misses: rounded
+  corners, folded-corner icon); the 6 ultrawide presses that all split (check they're
+  correct); IDEA-326 (inconclusive, needs a live capture with Phil); HANDOFF.md says 104
+  tests in its older sections and has stale hashes: rewrite it in place.
   (The next line is out of date: it IS pushed.)
   STILL OPEN: local main is ahead of origin and NOT pushed (needs a push ask); Phil's hotkey
   presses on the Snowflake file tree were never checked against the records.
