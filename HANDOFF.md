@@ -108,8 +108,7 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   lines in 70 records: 303 are the same 3-capital 11 px icon word (the SQL file icon), 3
   are other short words at 21 to 22 px (harmless: too big to set a scale).
 - **IN PROGRESS: size lowercase from its pixels.** Design `docs/DESIGN-lowercase-ink.md`
-  (committed locally as dfe89f4, NOT pushed). **ASK-2261 is open (P2)**: merge to main only
-  if Phil rules A (B = same rule with ceiling box / 0.85; C = drop it). Rule: height =
+  (committed locally as dfe89f4, NOT pushed). **Phil approved it (ASK-2261, option A, 2026-12-22)**, so it merges to main when built. Rule: height =
   reading / 0.556, never below today's estimate, never above box / 0.778; readings over 0.75
   of the box ignored; only all-lowercase words measured. Prototype on the records: near
   misses 82 -> 12, splits 8 -> 6. Plan `target/split-plans/u9-lowercase-ink.md`, branch

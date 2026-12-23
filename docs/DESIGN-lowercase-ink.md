@@ -1,6 +1,6 @@
 # Design: size lowercase text from its pixels
 
-Status: PROPOSED 2026-12-22, waiting on Phil's review. Follows `DESIGN-icons-and-ink.md`
+Status: APPROVED by Phil 2026-12-22 (ASK-2261, option A); being built. Follows `DESIGN-icons-and-ink.md`
 section 4, which left this open until real records existed. They exist now: 200 hotkey
 presses from 2026-12-14 to 2026-12-22.
 
