@@ -356,16 +356,21 @@ fn text_line_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Op
 }
 
 /// Whether a word's dense band of ink is its x-height: at least `INK_WORD_MIN_CHARS`
-/// letters, all lowercase, no digit, and more than half of the letters x-height or
-/// descender ones. `full`, `all` and `build_lib` are mostly tall letters, so their dense
-/// band is the ascender height (measured: `Edit (full)` 14 px tall was sized as 19.3 px).
+/// letters, all lowercase, no digit, and more than half of ALL its characters small letters
+/// (a, e, n, o and the like), so brackets, commas and asterisks count against it. Tall
+/// letters and descender letters each fill about 0.77 to 0.78 of the box, so a word made
+/// mostly of either reads too tall: `full`, `all` and `build_lib` read the ascender height
+/// (measured: `Edit (full)` 14 px tall was sized as 19.3 px), and `jpg`, `gpg` and `yyyy`
+/// read x-height plus descender.
 /// Replay also calls this on masked words (`record::mask`), which keep each letter's class
-/// (a = small, b = tall, g = descender, A = capital, 9 = digit), so the answer is the same.
+/// (a = small, b = tall, g = descender, A = capital, 9 = digit), so the answer is the same,
+/// except for letters with no case (Chinese, Japanese, Arabic). Those mask to a lowercase
+/// letter, so a version 1 replay can keep a reading for them that the live build wouldn't take.
 pub(crate) fn reads_as_x_height(word: &str) -> bool {
     let letters = word.chars().filter(|c| c.is_alphabetic()).count();
     letters >= INK_WORD_MIN_CHARS
         && word.chars().all(|c| !c.is_numeric() && (!c.is_alphabetic() || c.is_lowercase()))
-        && 2 * word.chars().filter(|&c| "acemnorsuvwxzgpqy".contains(c)).count() > letters
+        && 2 * word.chars().filter(|&c| "acemnorsuvwxz".contains(c)).count() > word.chars().count()
 }
 
 /// `line_ink` of a line that `needs_ink`.
@@ -396,13 +401,14 @@ const TEXT_INK_MAX_VS_BOX: f64 = 0.80;
 /// Gives the `TEXT_INK_LINES` smallest-box full-height Text lines (at least `INK_MIN_CHARS`
 /// letters or digits, no reading yet) an ink reading from the words that
 /// `reads_as_x_height`; `real` reads it. A line with a smaller box ratio can't be raised,
-/// so a reading there would be wasted.
+/// and one with no such word can't be read, so neither takes one of the slots.
 fn record_text_ink(f: &Frame, lines: &mut [Line]) {
     let mut idx: Vec<usize> = (0..lines.len())
         .filter(|&i| {
             let l = &lines[i];
             let chars = l.words.iter().flat_map(|w| w.chars()).filter(|c| c.is_alphanumeric()).count();
             !l.framed && l.ink.is_none() && Shape::of(&l.words) == Shape::Text && text_box_ratio(&l.words) > TEXT_RAISE_CAP && chars >= INK_MIN_CHARS
+                && l.words.iter().any(|w| reads_as_x_height(w))
         })
         .collect();
     idx.sort_by(|&a, &b| lines[a].h.total_cmp(&lines[b].h)); // stable: ties keep OCR order
@@ -1554,18 +1560,18 @@ mod tests {
         let r: Vec<_> = (0..3u32).flat_map(|w| (0..8).map(move |i| (120 * w + 4 + 14 * i, 4, 2, if w == 2 { 16 } else { 9 }))).collect();
         let f = glyph_frame(360, 24, [255; 3], [20; 3], &r);
         let wr: Vec<_> = (0..3).map(|w| (120.0 * w as f32, 0.0, 120.0, 24.0)).collect();
-        assert_eq!(text_line_ink(&f, &words(&["alpha", "beta,", "Mixed9"]), &wr), Some(9.0));
+        assert_eq!(text_line_ink(&f, &words(&["source", "beta,", "Mixed9"]), &wr), Some(9.0));
         assert_eq!(text_line_ink(&f, &words(&["Mixed9"]), &wr[2..]), None);
-        assert_eq!(text_line_ink(&f, &words(&["alpha", "beta"]), &wr), None);
+        assert_eq!(text_line_ink(&f, &words(&["source", "beta"]), &wr), None);
         assert_eq!(text_line_ink(&f, &words(&["full", "Mixed9"]), &wr[..2]), None, "mostly tall letters");
     }
 
     #[test]
     fn reads_as_x_height_needs_mostly_small_letters() {
-        for w in ["select", "orders", "name,"] {
+        for w in ["select", "orders", "name,", "some"] {
             assert!(reads_as_x_height(w), "{w}");
         }
-        for w in ["full", "all", "build_lib", "Mixed", "abc9", "ab", "bit"] {
+        for w in ["full", "all", "build_lib", "Mixed", "abc9", "ab", "bit", "jpg", "yyyy", "gpg", "app", "logging", "happy", "[x,y,z]", "**some**"] {
             assert!(!reads_as_x_height(w), "{w}");
         }
     }
@@ -1614,6 +1620,7 @@ mod tests {
         lines.push(Line { wr: vec![rect], ..line(5.0, "a_bc") }); // under INK_MIN_CHARS
         lines.push(Line { wr: vec![rect], framed: true, ..line(5.0, "order_total") }); // framed
         lines.push(Line { wr: vec![rect], ..line(5.0, "ordertotal") }); // can't be raised
+        lines.push(Line { wr: vec![rect, tall(120.0)], ..line(5.0, "Total_x (ABC)") }); // no word to measure
         record_text_ink(&f, &mut lines);
         assert_eq!(lines[0].ink, small, "the lowercase word alone");
         let mut read: Vec<f32> = lines[..50].iter().filter(|l| l.ink.is_some()).map(|l| l.h).collect();

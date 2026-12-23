@@ -1,7 +1,7 @@
 # Design: size lowercase text from its pixels
 
-Status: APPROVED by Phil 2026-12-22 (ASK-2261, option A); BUILT, with two changes from review 1
-(cut-off 0.80, word filter). Follows `DESIGN-icons-and-ink.md`
+Status: APPROVED by Phil 2026-12-22 (ASK-2261, option A); BUILT, with three changes from two reviews
+(cut-off 0.80, word filter, descender letters excluded). Follows `DESIGN-icons-and-ink.md`
 section 4, which left this open until real records existed. They exist now: 200 hotkey
 presses from 2026-12-14 to 2026-12-22.
 
@@ -54,10 +54,11 @@ height = the reading / 0.556, held between today's estimate and box / 0.778
   records: reading 17 in a 17 px box.)
 - **Lines of only small letters** (no tall letter, capital or digit) keep today's rule;
   their box already is the x-height.
-- **Only all-lowercase words made mostly of small letters are measured** (no capitals or
-  digits, and more than half the letters are x-height or descender ones), with the lower
-  middle reading across the words, as for capitals. This keeps capitals and words like
-  `full` from being read as lowercase height.
+- **Only lowercase words made mostly of small letters** (a, e, n, o and the like; not tall
+  letters, not g p q y) are measured. They have no digits, and the small letters are more
+  than half of all their characters. It takes the lower middle reading across the words, as
+  for capitals. This keeps capitals and words like `full` or `jpg` from being read as
+  lowercase height.
 - **The 40 readings go to full-height lines**, the only ones a reading can raise.
 
 Run on the recorded readings (a prototype in Python, not the real code):
@@ -78,7 +79,7 @@ that really is close to 16.4 px; no measurement fixes those.
   7 px, where Claude read 90 to 93% of words in the September test. It needs a wrong
   reading on the line that sets the scale.
 - **Only 40 lines per screen have a reading** (a speed limit from 2026-12-10). They're the
-  40 smallest boxes, which are the ones that can set the scale.
+  40 smallest full-height lines that have a measurable word.
 - **The prototype used readings taken over all words.** The real rule measures
   all-lowercase words only, so its numbers will differ a little. The replay below is the
   real test.

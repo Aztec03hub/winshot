@@ -160,12 +160,10 @@ from their numbers.
 ## 4. What this doesn't fix yet
 
 Lowercase text now sets the scale at x0.500 against the 0.548 limit. That's a 9% margin, or
-1.6 px of box error on an 18 px line, and lowercase height still comes from the OCR box.
-None of today's splits came from it. The margin for 18 px lowercase is 1.0 to 1.6 px,
-depending on the letters, so the jitter replay always flips it at -2. The records now carry
-a pixel reading for lowercase lines too, for the 40 smallest-box lowercase lines per OCR band (a normal screen is one band)
-(data only, no decision uses it). A measurement for
-lowercase will be designed from that data.
+1.6 px of box error on an 18 px line. None of today's splits came from it. The margin for
+18 px lowercase is 1.0 to 1.6 px, depending on the letters, so the jitter replay always flips
+it at -2. Lowercase is now sized from the pixel readings in the records, see
+`DESIGN-lowercase-ink.md`.
 
 ## 5. Work units, after approval
 

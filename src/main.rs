@@ -330,13 +330,15 @@ fn replay_count(rec: &record::Record, f: &Frame, o: &Shot) -> Result<Option<(f64
 
 /// A record's lines as the sizing code takes them. A version 1 record's Text readings were
 /// taken over every word, so one from a line with no `reads_as_x_height` word is dropped.
+/// A framed line's reading left out its first word, so the rule leaves it out too.
 /// Lines mixing both kinds of word can't be corrected without pixels, so such a replay is
 /// an estimate.
 fn replay_lines(rec: &record::Record) -> Vec<calibrate::Line> {
     let mut lines: Vec<calibrate::Line> = rec.lines.iter().map(calibrate::Line::from).collect();
     if rec.version == 1 {
         for l in &mut lines {
-            if calibrate::Shape::of(&l.words) == calibrate::Shape::Text && !l.words.iter().any(|w| calibrate::reads_as_x_height(w)) {
+            let words = l.words.get(usize::from(l.framed)..).unwrap_or_default();
+            if calibrate::Shape::of(words) == calibrate::Shape::Text && !words.iter().any(|w| calibrate::reads_as_x_height(w)) {
                 l.ink = None;
             }
         }
@@ -833,7 +835,7 @@ fn relaxed_how<'a>(lines: impl Iterator<Item = &'a calibrate::Line>, relaxed: f6
         0 => "guessed lines weren't allowed to force another image".to_string(),
         _ => format!("{k} guessed line(s) (not measured on the pixels) needed a larger scale and weren't allowed to force another image"),
     };
-    format!("{what}; without them: x{strict:.3} from {strict_how}")
+    format!("{what}; with them: x{strict:.3} from {strict_how}")
 }
 
 /// The plan to use: the strict one, unless it needs more than one image and the relaxed
@@ -1108,12 +1110,13 @@ mod tests {
                 rl(16.0, Some(11.0), false, "Aaaa 999", false),
                 rl(16.0, Some(11.0), false, "Aaaa aaaaaa", false),
                 rl(16.0, Some(11.0), false, "AAAA", false),
+                rl(16.0, Some(11.0), true, "Aab AAAAAA,", false),
             ]);
             r.version = version;
             replay_lines(&r).iter().map(|l| l.ink).collect::<Vec<_>>()
         };
-        assert_eq!(inks(1), [None, Some(11.0), Some(11.0)], "no qualifying word, one, Caps");
-        assert_eq!(inks(2), [Some(11.0); 3]);
+        assert_eq!(inks(1), [None, Some(11.0), Some(11.0), Some(11.0)], "no qualifying word, one, Caps, framed Caps");
+        assert_eq!(inks(2), [Some(11.0); 4]);
     }
 
     fn many(n: usize, l: RecLine) -> Vec<RecLine> {
@@ -1211,12 +1214,12 @@ mod tests {
         let how = relaxed_how(lines.iter(), 0.6, 0.725, "smallest text");
         assert_eq!(
             how,
-            "2 guessed line(s) (not measured on the pixels) needed a larger scale and weren't allowed to force another image; without them: x0.725 from smallest text"
+            "2 guessed line(s) (not measured on the pixels) needed a larger scale and weren't allowed to force another image; with them: x0.725 from smallest text"
         );
         // Nothing left to blame (a dropped badge was the cause): no count.
         assert_eq!(
             relaxed_how(lines.iter(), 0.8, 0.725, "smallest text"),
-            "guessed lines weren't allowed to force another image; without them: x0.725 from smallest text"
+            "guessed lines weren't allowed to force another image; with them: x0.725 from smallest text"
         );
     }
 

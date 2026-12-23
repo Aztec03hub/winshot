@@ -100,7 +100,7 @@ impl Record {
         let Some((n, first)) = it.next() else { bail!("line 1: empty record, {expected}") };
         let version = match first.strip_prefix(HEADER) {
             Some(" 1") => 1,
-            Some(" 2") => VERSION,
+            Some(" 2") => 2,
             _ => bail!("line {n}: {expected}, got '{first}'"),
         };
         let (n, l) = it.next().unwrap_or((end, ""));
