@@ -22,6 +22,11 @@ and `winshot <command> --help` for the exact option text.
 - Does not: capture Linux GUIs, phones or Playwright pages; alter colours; write an OCR
   sidecar; collapse blank space (all ruled out by Phil); output JPEG; handle HDR (untested);
   compare anything but opaque, same-size PNGs.
+- Window capture (`--window`, `--pid`, `--exe`): by default a minimized window is restored
+  without focus for about 300 ms, captured and minimized again. With `--no-restore` it isn't
+  touched and winshot exits with code 3. When several windows match, a minimized match that
+  winshot reaches ends the run with code 3, even if a later match could be captured. `before`
+  and `after` don't take the flag.
 - Why Windows-native: WSL cannot reach the Windows compositor (README "Why this exists").
 
 ## Data flow
@@ -46,8 +51,6 @@ winshot --from /tmp/page.png -o /tmp/winshot/page.png              # size a save
 winshot hotkey --status                   # prints running / not running
 winshot hotkey --log                      # log path and last 25 lines
 ```
-
-With `--no-restore` a minimized window isn't touched and winshot exits with code 3.
 
 ### Proving a change (before, after, diff)
 
