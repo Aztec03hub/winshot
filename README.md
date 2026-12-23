@@ -146,7 +146,8 @@ the numbers match theirs; `scripts/make-diff-fixtures.mjs` regenerates the test 
 Minimized windows are restored without taking focus, captured, and re-minimized. When
 several windows match, the topmost one with real content is taken: apps like CapCut
 keep visible-but-blank helper windows above their main window. With `--no-restore` a minimized
-window isn't touched and winshot exits with code 3.
+window isn't touched and winshot exits with code 3, even if a later match could be captured
+(`before` and `after` don't take the flag).
 
 ---
 

@@ -863,7 +863,7 @@ fn capture_window(cap: &mut Capturer, ds: &[Display], t: &Target, verbose: bool,
         // A helper window that fails to capture is skipped like a blank one.
         let job = match capture_one_window(cap, ds, w, verbose, restore) {
             Ok(job) => job,
-            // Don't try the next match: it'd be a different window from the one asked for.
+            // Don't try the next match: the caller asked for the topmost one.
             Err(e) if e.is::<MinimizedNotRestored>() => return Err(e),
             Err(e) => {
                 if verbose {
@@ -904,6 +904,16 @@ fn minimized_plan(minimized: bool, restore: bool) -> Minimized {
     }
 }
 
+/// The error to report when a window capture failed: the minimized refusal when the caller
+/// asked for no restore and the window is minimized now, else the capture's own error.
+fn capture_failure(e: anyhow::Error, restore: bool, minimized_now: bool, hwnd: usize) -> anyhow::Error {
+    if !restore && minimized_now {
+        MinimizedNotRestored(hwnd).into()
+    } else {
+        e
+    }
+}
+
 fn capture_one_window(cap: &mut Capturer, ds: &[Display], w: &capture::Window, verbose: bool, restore: bool) -> Result<Job> {
     // With --no-restore the state is read again here, as late as possible.
     let minimized = w.minimized || (!restore && unsafe { IsIconic(w.hwnd) }.as_bool());
@@ -926,7 +936,9 @@ fn capture_one_window(cap: &mut Capturer, ds: &[Display], w: &capture::Window, v
             let _ = ShowWindow(w.hwnd, SW_SHOWMINNOACTIVE);
         }
     }
-    let frame = frame?;
+    // Minimized while being captured: the same refusal, not a generic failure. A frame that
+    // arrived before the minimize is kept.
+    let frame = frame.map_err(|e| capture_failure(e, restore, !restore && unsafe { IsIconic(w.hwnd) }.as_bool(), w.hwnd.0 as usize))?;
     let rect = rect.unwrap_or(Rect { x: 0, y: 0, w: frame.w, h: frame.h });
     // Golden check: the frame must match the DPI-aware window bounds. A ~50% mismatch is the v0 bug class.
     let off = |a: u32, b: u32| (a as f64 - b as f64).abs() / b.max(1) as f64 > 0.1;
@@ -1031,6 +1043,24 @@ mod tests {
         assert_eq!(exit_code(&e), 3);
         assert_eq!(exit_code(&anyhow::anyhow!("other")), 1);
         assert_eq!(format!("{e:#}"), "x: 0x4114c is minimized and --no-restore was given; not captured");
+    }
+
+    #[test]
+    fn a_capture_that_fails_on_a_just_minimized_window_is_the_refusal() {
+        let failed = |restore, minimized| capture_failure(anyhow::anyhow!("no frame"), restore, minimized, 0x4114c);
+        assert_eq!(exit_code(&failed(false, true)), 3);
+        for (restore, minimized) in [(false, false), (true, true), (true, false)] {
+            let e = failed(restore, minimized);
+            assert_eq!((exit_code(&e), format!("{e:#}")), (1, "no frame".into()), "{restore} {minimized}");
+        }
+    }
+
+    #[test]
+    fn a_minimized_window_is_refused_before_it_is_touched() {
+        // A null hwnd: no window is touched and nothing is captured.
+        let w = capture::Window { hwnd: Default::default(), pid: 0, exe: String::new(), title: String::new(), minimized: true, maximized: false, hmon: Default::default() };
+        let e = capture_one_window(&mut Capturer::new(false).unwrap(), &[], &w, false, false).err().unwrap();
+        assert_eq!(exit_code(&e), 3, "{e:#}");
     }
 
     /// A record line of `words` (space separated), `h` px tall, one box per word when `aligned`.
