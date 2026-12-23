@@ -65,7 +65,8 @@ display for those, with `--delay 500` if they need a moment to open.
 - `-v`: stderr gets, per image, the size Claude will see and its exact token cost, plus
   which text set the scale. Use it when budgeting many captures.
 - `--delay MS`: wait before capturing (menus opening, animations, a page still loading).
-- `--cursor`: include the mouse pointer.
+- `--cursor`: include the mouse pointer. If it's missing from the picture, the app had hidden it
+  (terminals such as WezTerm hide the pointer while the user types).
 - `--stdout`: PNG bytes on stdout, only when the result is one image.
 - `--from saved.png`: apply the same Claude sizing to an existing PNG, for example a
   full-page browser capture that is too tall to read directly.

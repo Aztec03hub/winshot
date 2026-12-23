@@ -167,7 +167,7 @@ to the `rdp` module); the Windows App / Windows 365,
 Citrix and VMware clients are matched by executable name and untested, as is full-screen mode.
 Claude Code's own image-paste key on the
 bitmap clipboard format is untested (the pasted path is the tested route). Capturing the monitors concurrently is the next speed
-lever. One `--cursor` capture over WezTerm showed no cursor, unexplained. The legibility
+lever. The `--cursor` capture over WezTerm with no cursor is explained (2026-12-22): WezTerm hides the pointer while typing, so there was none to capture. The legibility
 thresholds cover Consolas and Segoe UI, light and dark; other fonts, colour text and non-Latin
 scripts are unmeasured (CJK is classed as Caps, probably too lenient). The next token lever,
 if wanted, is sharp insets (DESIGN §8); colour changes, OCR sidecars and layout-distorting

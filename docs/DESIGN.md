@@ -122,9 +122,11 @@ original handoff's figures: it listed DISPLAY5 as 3072x1728 at 200% and the desk
 
 WGC's own `IsCursorCaptureEnabled` renders the cursor at the correct HiDPI size: 25x37 px
 on the 200% display, about twice the 100% arrow. No manual compositing needed. One
-unexplained observation: over WezTerm on DISPLAY5, one `--cursor` capture contained no
-cursor while `GetCursorInfo` reported it showing. Likely the app hid the pointer; not
-confirmed.
+`--cursor` capture over WezTerm on DISPLAY5 once contained no cursor. Explained
+2026-12-22: WezTerm hides the pointer while you type, and it comes back when the mouse
+moves. While hidden, `GetCursorInfo` reports flags 0 and no cursor handle (sampled live);
+with the arrow showing, a `--cursor` capture over WezTerm contains it. So the capture was
+right: there was no pointer on screen.
 
 ### HDR (unverified)
 
@@ -841,7 +843,8 @@ extra dependency. `rayon` was dropped: nothing needed it.
 
 1. **HDR**: does Windows' BGRA8 conversion look right on an HDR display? Needs an HDR panel.
 2. **Concurrent per-monitor capture**: an estimated 50-100 ms on two displays; unmeasured.
-3. **Cursor over WezTerm** on the 125% display was missing once; unexplained.
+3. **Cursor over WezTerm**: closed 2026-12-22. WezTerm hides the pointer while you type;
+   the capture showed the screen as it was (see "Cursor" above).
 4. **`PrintWindow` fallback**: add it only if a real WGC failure is observed.
 5. **Calibration on more content**: `RETAIN` rests on a synthetic sweep and a handful of
    real captures; more content types (browser UI, small fonts) would firm it up.
