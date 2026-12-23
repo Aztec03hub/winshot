@@ -107,26 +107,30 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   one image at full size. 1920x1080 (33 presses): all one image. `framed` fired on 306
   lines in 70 records: 303 are the same 3-capital 11 px icon word (the SQL file icon), 3
   are other short words at 21 to 22 px (harmless: too big to set a scale).
-- **IN PROGRESS: size lowercase from its pixels.** Design `docs/DESIGN-lowercase-ink.md`
-  (committed locally as dfe89f4, NOT pushed). **Phil approved it (ASK-2261, option A, 2026-12-22)**, so it merges to main when built. Rule: height =
-  reading / 0.556, never below today's estimate, never above box / 0.778; readings over 0.75
-  of the box ignored; only all-lowercase words measured. Prototype on the records: near
-  misses 82 -> 12, splits 8 -> 6. Plan `target/split-plans/u9-lowercase-ink.md`, branch
-  `u9-lowercase-ink` (a `sonnet-low-lean` implementer, build folder `target-u9`). When it
-  reports: check its diff, run the suite, build a local exe (NOT installed) and run
-  `winshot replay --jitter` over every record, compare with
-  `target/split-plans/replay-200.txt`, one `opus-medium-lean` review, then tell Phil it's
-  ready to install. Old records hold readings taken over all words; new ones will hold
-  all-lowercase-word readings, so the replay of old records is an approximation.
-- **IN PROGRESS: the `--no-restore` review Lows.** Plan
-  `target/split-plans/u10-no-restore-lows.md`, branch `u10-no-restore-lows` (implementer
-  running, build folder `target-u10`): a capture that fails while the window is minimized
-  exits 3, a test for the flag in `capture_one_window`, GUIDE and README wording. Small
-  change: merge, one suite run, one review pass alongside (Phil's rule, no mutation rounds).
-- **Lows still open after those two:** `replay --jitter` moves boxes but not ink readings;
-  `relaxed_how` can overstate how many lines were guesses; `framed()` misses rounded-corner
-  and folded-corner icon frames (none seen in the records); IDEA-326 needs a live capture
-  with Phil.
+- **IN PROGRESS: size lowercase from its pixels (ASK-2261, Phil ruled A 2026-12-22).**
+  Design `docs/DESIGN-lowercase-ink.md`. Merged on local main 910342e (NOT pushed, NOT
+  installed) together with the `--no-restore` and replay review leftovers (U9, U10, U11);
+  163 tests pass, release build clean (lead's run). Replay of the 200 records, installed
+  exe vs new exe (`target/lower/replay-base.txt`, `replay-new.txt`, list `files.txt`): two
+  images 14 -> 12, one px from flipping 21 -> 12, two px 52 -> 12.
+  Review 1 (`target/split-plans/lowercase-review1.md`, Opus): no Critical/High, three
+  Mediums. M1 the 0.75 cut-off is a one-pixel cliff; M2 words of mostly tall letters
+  (`full`, `all`) read as x-height and over-raise (unsafe direction, no case in the
+  records); M3 old records hold all-word readings so their replay flatters the rule.
+  FIX UNIT RUNNING: plan `target/split-plans/u12-lowercase-review-fixes.md`, branch
+  `u12-lowercase-fixes`, build folder `target-u12` (word filter `reads_as_x_height`,
+  cut-off 0.80, readings only for full-ratio lines, record header version 2 with v1 Text
+  readings dropped in replay where no word qualifies, wording). The 0.80 cut-off and the
+  word filter CHANGE what Phil approved: tell him plainly when reporting.
+  NEXT: read its diff, merge, suite + release build via fleetjob, replay again and compare,
+  FRESH `opus-medium-lean` review (no model on the call); repeat until nothing at Medium or
+  above; then tell Phil it's ready for `./install.sh`, and file a push ask. After a day of
+  new records, replay them: that's the real acceptance.
+  Delete build folders `target-u9` .. `target-u12` under
+  `C:\Users\plafayette\AppData\Local\winshot-build` when done (each by its typed name).
+- **Lows left on purpose:** `framed()` misses rounded-corner and folded-corner frames (none
+  in the records); the late-minimize wiring has no test (needs a real window); IDEA-326
+  needs a live capture with Phil.
 - **How work runs here.** The lead writes exact plans in `target/split-plans/` (rules file
   `00-common.md`); builders are `Agent(subagent_type="sonnet-low-lean")`, reviewers
   `opus-medium-lean`, no `model` on the call, own worktree, background. Every laptop build
