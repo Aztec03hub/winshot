@@ -150,7 +150,8 @@ This is what was missing every time.
   box movement (1 to 4, both signs, and alternating lines) change the image count. A
   robust decision has a big margin. It moves each line's box height, not its ink reading, so
   `+N` can turn a measured capitals line into a guess (its reading falls under the raised
-  floor), which makes the margin a little pessimistic.
+  floor), which makes the margin a little pessimistic. The same goes for lowercase: a box
+  that shrinks under the reading / 0.80 switches the reading off.
 
 **Acceptance:** no real press splits unless a measured line needs it, and the margins are
 reviewed across a day of your real records. Today's two failures become unit tests built

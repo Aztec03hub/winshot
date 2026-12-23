@@ -1344,7 +1344,7 @@ mod tests {
 
     #[test]
     fn a_failed_record_save_is_a_message_not_a_failure() {
-        let rec = crate::record::Record { w: 10, h: 10, live: "test".into(), lines: vec![] };
+        let rec = crate::record::Record { version: crate::record::VERSION, w: 10, h: 10, live: "test".into(), lines: vec![] };
         // A path under a regular file can't be created as a folder.
         let file = std::env::temp_dir().join(format!("winshot-save-record-test-{}", std::process::id()));
         std::fs::write(&file, "x").unwrap();
