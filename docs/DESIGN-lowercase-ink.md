@@ -1,6 +1,7 @@
 # Design: size lowercase text from its pixels
 
-Status: APPROVED by Phil 2026-12-22 (ASK-2261, option A); being built. Follows `DESIGN-icons-and-ink.md`
+Status: APPROVED by Phil 2026-12-22 (ASK-2261, option A); BUILT, with two changes from review 1
+(cut-off 0.80, word filter). Follows `DESIGN-icons-and-ink.md`
 section 4, which left this open until real records existed. They exist now: 200 hotkey
 presses from 2026-12-14 to 2026-12-22.
 
@@ -48,14 +49,16 @@ height = the reading / 0.556, held between today's estimate and box / 0.778
 - **It can only raise a height, never lower it.** Today's estimate is the floor.
 - **The ceiling is box / 0.778**: the box as if it were missing its descenders. That caps
   any raise at 29% over today's estimate.
-- **A reading over three quarters of the box is ignored.** It measured something taller
+- **A reading over four fifths of the box is ignored.** It measured something taller
   than lowercase letters, such as a line that is mostly capitals. (One such line is in the
   records: reading 17 in a 17 px box.)
 - **Lines of only small letters** (no tall letter, capital or digit) keep today's rule;
   their box already is the x-height.
-- **Only all-lowercase words are measured** (no capitals, no digits in the word), with the
-  lower middle reading across the words, as for capitals. Today the reading is taken over
-  every word; this change keeps capitals from being read as lowercase height.
+- **Only all-lowercase words made mostly of small letters are measured** (no capitals or
+  digits, and more than half the letters are x-height or descender ones), with the lower
+  middle reading across the words, as for capitals. This keeps capitals and words like
+  `full` from being read as lowercase height.
+- **The 40 readings go to full-height lines**, the only ones a reading can raise.
 
 Run on the recorded readings (a prototype in Python, not the real code):
 
@@ -86,6 +89,9 @@ that really is close to 16.4 px; no measurement fixes those.
 200 records with the new build and compare image counts and margins with today's. After
 install: a day of presses, then the same replay on the new records, which will carry the
 new readings.
+
+Old records replay with readings from non-qualifying lines dropped, so that replay is an
+estimate and acceptance is on new records.
 
 ## 6. Work
 

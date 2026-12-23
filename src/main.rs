@@ -58,7 +58,8 @@ enum Cmd {
         files: Vec<PathBuf>,
         /// also report how many pixels of OCR box movement change the image count. It moves each
         /// line's box height, not its ink reading, so +N can turn a measured capitals line into a
-        /// guess and make the margin a little pessimistic
+        /// guess and make the margin a little pessimistic. The same goes for lowercase: a box
+        /// that shrinks under the reading / 0.80 switches the reading off
         #[arg(long)]
         jitter: bool,
     },
@@ -322,9 +323,25 @@ fn replay_summary(n: usize, [a, b, c, d, e]: [usize; 5], too_little: usize) -> S
 /// The scale and image count a record's lines give: the strict scale, or the relaxed one
 /// when it needs fewer images. None when there is too little text to measure.
 fn replay_count(rec: &record::Record, f: &Frame, o: &Shot) -> Result<Option<(f64, usize)>> {
-    let Some(v) = calibrate::scale_of(rec.lines.iter().map(calibrate::Line::from).collect()) else { return Ok(None) };
+    let Some(v) = calibrate::scale_of(replay_lines(rec)) else { return Ok(None) };
     let (text, plan, _) = pick_plan(f, v.scale, v.relaxed, o)?;
     Ok(Some((text, plan.tiles.len())))
+}
+
+/// A record's lines as the sizing code takes them. A version 1 record's Text readings were
+/// taken over every word, so one from a line with no `reads_as_x_height` word is dropped.
+/// Lines mixing both kinds of word can't be corrected without pixels, so such a replay is
+/// an estimate.
+fn replay_lines(rec: &record::Record) -> Vec<calibrate::Line> {
+    let mut lines: Vec<calibrate::Line> = rec.lines.iter().map(calibrate::Line::from).collect();
+    if rec.version == 1 {
+        for l in &mut lines {
+            if calibrate::Shape::of(&l.words) == calibrate::Shape::Text && !l.words.iter().any(|w| calibrate::reads_as_x_height(w)) {
+                l.ink = None;
+            }
+        }
+    }
+    lines
 }
 
 /// One record's replay, without its file name: `live: ... | replay: text-safe x0.500 -> 1
@@ -747,7 +764,7 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
             Some(v) => {
                 let shape = v.shape.unwrap_or(calibrate::Shape::Text);
                 let how = format!(
-                    "smallest text {:.0} px tall (real height, estimated from its OCR box; {:?}, {} of {} lines, e.g. \"{}\"), kept at >= {} px: Claude's measured threshold for {:?}",
+                    "smallest text {:.0} px tall (real height, estimated from its OCR box and any ink reading; {:?}, {} of {} lines, e.g. \"{}\"), kept at >= {} px: Claude's measured threshold for {:?}",
                     v.small.h,
                     shape,
                     v.small.lines,
@@ -795,6 +812,7 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
     }
     // The live line holds no screen text: `how` and `reason` quote words, so they stay out.
     let record = measured.map(|(_, lines)| record::Record {
+        version: record::VERSION,
         w: f.w,
         h: f.h,
         live: format!("text-safe x{text:.3} -> {n} image(s) at x{:.3}{}", plan.scale, if relaxed_used { " (guesses relaxed)" } else { "" }),
@@ -813,7 +831,7 @@ fn relaxed_how<'a>(lines: impl Iterator<Item = &'a calibrate::Line>, relaxed: f6
         .count();
     let what = match k {
         0 => "guessed lines weren't allowed to force another image".to_string(),
-        _ => format!("{k} guessed line(s) (not measured on the pixels) would have forced another image and weren't allowed to"),
+        _ => format!("{k} guessed line(s) (not measured on the pixels) needed a larger scale and weren't allowed to force another image"),
     };
     format!("{what}; without them: x{strict:.3} from {strict_how}")
 }
@@ -1080,7 +1098,22 @@ mod tests {
     }
 
     fn rec(lines: Vec<RecLine>) -> Record {
-        Record { w: 3840, h: 2400, live: "test".into(), lines }
+        Record { version: record::VERSION, w: 3840, h: 2400, live: "test".into(), lines }
+    }
+
+    #[test]
+    fn replaying_a_v1_record_drops_readings_from_non_qualifying_text_lines() {
+        let inks = |version| {
+            let mut r = rec(vec![
+                rl(16.0, Some(11.0), false, "Aaaa 999", false),
+                rl(16.0, Some(11.0), false, "Aaaa aaaaaa", false),
+                rl(16.0, Some(11.0), false, "AAAA", false),
+            ]);
+            r.version = version;
+            replay_lines(&r).iter().map(|l| l.ink).collect::<Vec<_>>()
+        };
+        assert_eq!(inks(1), [None, Some(11.0), Some(11.0)], "no qualifying word, one, Caps");
+        assert_eq!(inks(2), [Some(11.0); 3]);
     }
 
     fn many(n: usize, l: RecLine) -> Vec<RecLine> {
@@ -1178,7 +1211,7 @@ mod tests {
         let how = relaxed_how(lines.iter(), 0.6, 0.725, "smallest text");
         assert_eq!(
             how,
-            "2 guessed line(s) (not measured on the pixels) would have forced another image and weren't allowed to; without them: x0.725 from smallest text"
+            "2 guessed line(s) (not measured on the pixels) needed a larger scale and weren't allowed to force another image; without them: x0.725 from smallest text"
         );
         // Nothing left to blame (a dropped badge was the cause): no count.
         assert_eq!(

@@ -24,6 +24,8 @@ pub struct RecLine {
 /// Everything one sizing decision was made from, and what it decided.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record {
+    /// The header's format version. 1: Text ink readings were taken over every word.
+    pub version: u32,
     /// The measured image's size in pixels.
     pub w: u32,
     pub h: u32,
@@ -58,13 +60,15 @@ fn mask_char(c: char) -> char {
     }
 }
 
-const HEADER: &str = "winshot-record 1";
+/// The version new records are written with.
+pub const VERSION: u32 = 2;
+const HEADER: &str = "winshot-record";
 
 impl Record {
     /// Writes the record as text. Every word goes through `mask` here, so nothing unmasked
     /// can reach a file. An empty word is written as `_`.
     pub fn to_text(&self) -> String {
-        let mut s = format!("{HEADER}\nframe {} {}\n", self.w, self.h);
+        let mut s = format!("{HEADER} {}\nframe {} {}\n", self.version, self.w, self.h);
         let live: String = self.live.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
         s += &format!("live {live}\n");
         for l in &self.lines {
@@ -92,11 +96,13 @@ impl Record {
         let mut it = s.lines().enumerate().map(|(i, l)| (i + 1, l)).peekable();
         let end = s.lines().count() + 1;
 
-        match it.next() {
-            Some((_, HEADER)) => {}
-            Some((n, other)) => bail!("line {n}: expected header '{HEADER}', got '{other}'"),
-            None => bail!("line 1: empty record, expected header '{HEADER}'"),
-        }
+        let expected = format!("expected header '{HEADER} 1' or '{HEADER} {VERSION}'");
+        let Some((n, first)) = it.next() else { bail!("line 1: empty record, {expected}") };
+        let version = match first.strip_prefix(HEADER) {
+            Some(" 1") => 1,
+            Some(" 2") => VERSION,
+            _ => bail!("line {n}: {expected}, got '{first}'"),
+        };
         let (n, l) = it.next().unwrap_or((end, ""));
         let f: Vec<&str> = l.split(' ').collect();
         if f.len() != 3 || f[0] != "frame" {
@@ -146,7 +152,7 @@ impl Record {
             }
             lines.push(line);
         }
-        Ok(Record { w, h, live, lines })
+        Ok(Record { version, w, h, live, lines })
     }
 
     /// The record with every box height moved by `d` pixels (line `h`, rect height and each
@@ -230,6 +236,7 @@ mod tests {
 
     fn sample() -> Record {
         Record {
+            version: VERSION,
             w: 640,
             h: 480,
             live: "pick 17.5 from 3 lines".into(),
@@ -281,11 +288,20 @@ mod tests {
     }
 
     #[test]
+    fn both_header_versions_parse() {
+        let v2 = sample().to_text();
+        assert!(v2.starts_with("winshot-record 2\n"), "{v2}");
+        assert_eq!(Record::parse(&v2).unwrap().version, 2);
+        let v1 = v2.replace("winshot-record 2", "winshot-record 1");
+        assert_eq!(Record::parse(&v1).unwrap().version, 1);
+    }
+
+    #[test]
     fn parse_errors_name_the_line() {
         let good = sample().to_text();
         let cases: Vec<(String, &str)> = vec![
-            (good.replace("winshot-record 1", "winshot-record 2"), "line 1"),
-            (good.replace("winshot-record 1", "oops"), "line 1"),
+            (good.replace("winshot-record 2", "winshot-record 3"), "line 1"),
+            (good.replace("winshot-record 2", "oops"), "line 1"),
             (good.replace("frame 640 480\n", ""), "line 2"),
             (good.replace("live pick", "lime pick"), "line 3"),
             (good.replace("L 17.5", "X 17.5"), "line 4"),

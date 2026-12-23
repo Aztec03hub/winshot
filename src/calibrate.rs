@@ -346,18 +346,26 @@ fn line_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<
     got.get(got.len().checked_sub(1)? / 2).copied()
 }
 
-/// `line_ink` over the words that hold lowercase letters only (no capital, no digit;
-/// punctuation is fine): their dense band of ink is the x-height.
+/// `line_ink` over the words that `reads_as_x_height`.
 fn text_line_ink(f: &Frame, words: &[String], wr: &[(f32, f32, f32, f32)]) -> Option<f32> {
     if wr.len() != words.len() {
         return None;
     }
-    let lower = |w: &str| {
-        w.chars().filter(|c| c.is_alphabetic()).count() >= INK_WORD_MIN_CHARS
-            && w.chars().all(|c| !c.is_numeric() && (!c.is_alphabetic() || c.is_lowercase()))
-    };
-    let (words, wr): (Vec<String>, Vec<_>) = words.iter().cloned().zip(wr.iter().copied()).filter(|(w, _)| lower(w)).unzip();
+    let (words, wr): (Vec<String>, Vec<_>) = words.iter().cloned().zip(wr.iter().copied()).filter(|(w, _)| reads_as_x_height(w)).unzip();
     line_ink(f, &words, &wr)
+}
+
+/// Whether a word's dense band of ink is its x-height: at least `INK_WORD_MIN_CHARS`
+/// letters, all lowercase, no digit, and more than half of the letters x-height or
+/// descender ones. `full`, `all` and `build_lib` are mostly tall letters, so their dense
+/// band is the ascender height (measured: `Edit (full)` 14 px tall was sized as 19.3 px).
+/// Replay also calls this on masked words (`record::mask`), which keep each letter's class
+/// (a = small, b = tall, g = descender, A = capital, 9 = digit), so the answer is the same.
+pub(crate) fn reads_as_x_height(word: &str) -> bool {
+    let letters = word.chars().filter(|c| c.is_alphabetic()).count();
+    letters >= INK_WORD_MIN_CHARS
+        && word.chars().all(|c| !c.is_numeric() && (!c.is_alphabetic() || c.is_lowercase()))
+        && 2 * word.chars().filter(|&c| "acemnorsuvwxzgpqy".contains(c)).count() > letters
 }
 
 /// `line_ink` of a line that `needs_ink`.
@@ -379,16 +387,22 @@ const TEXT_X_SHARE: f64 = 0.556;
 const TEXT_RAISE_CAP: f64 = 0.778;
 /// A lowercase reading above this share of the box measured something taller than
 /// x-height letters (a line that is mostly capitals read 17 in a 17 px box), and is ignored.
-const TEXT_INK_MAX_VS_BOX: f64 = 0.75;
+/// With `reads_as_x_height` choosing the words, a correct reading is at most 0.715 of a box
+/// without descenders. 0.75 left no room for rounding (a 13 px box rejected 21% of correct
+/// readings, and one blurred row rejected 6 of 7 sizes). Tall letters fill 0.769 to 0.778
+/// of the box, and the word filter keeps them out.
+const TEXT_INK_MAX_VS_BOX: f64 = 0.80;
 
-/// Gives the `TEXT_INK_LINES` smallest-box Text lines (at least `INK_MIN_CHARS` letters
-/// or digits, no reading yet) an ink reading from their all-lowercase words; `real` reads it.
+/// Gives the `TEXT_INK_LINES` smallest-box full-height Text lines (at least `INK_MIN_CHARS`
+/// letters or digits, no reading yet) an ink reading from the words that
+/// `reads_as_x_height`; `real` reads it. A line with a smaller box ratio can't be raised,
+/// so a reading there would be wasted.
 fn record_text_ink(f: &Frame, lines: &mut [Line]) {
     let mut idx: Vec<usize> = (0..lines.len())
         .filter(|&i| {
             let l = &lines[i];
             let chars = l.words.iter().flat_map(|w| w.chars()).filter(|c| c.is_alphanumeric()).count();
-            !l.framed && l.ink.is_none() && Shape::of(&l.words) == Shape::Text && chars >= INK_MIN_CHARS
+            !l.framed && l.ink.is_none() && Shape::of(&l.words) == Shape::Text && text_box_ratio(&l.words) > TEXT_RAISE_CAP && chars >= INK_MIN_CHARS
         })
         .collect();
     idx.sort_by(|&a, &b| lines[a].h.total_cmp(&lines[b].h)); // stable: ties keep OCR order
@@ -1518,6 +1532,7 @@ mod tests {
             (16.0, Some(11.0), 11.0 / 0.556),
             (16.0, Some(12.0), 16.0 / 0.778),
             (16.0, Some(13.0), 16.0),
+            (15.0, Some(12.0), 15.0 / 0.778),
             (23.0, Some(13.0), 13.0 / 0.556),
             (23.0, Some(9.0), 23.0),
             (17.0, Some(17.0), 17.0),
@@ -1542,6 +1557,24 @@ mod tests {
         assert_eq!(text_line_ink(&f, &words(&["alpha", "beta,", "Mixed9"]), &wr), Some(9.0));
         assert_eq!(text_line_ink(&f, &words(&["Mixed9"]), &wr[2..]), None);
         assert_eq!(text_line_ink(&f, &words(&["alpha", "beta"]), &wr), None);
+        assert_eq!(text_line_ink(&f, &words(&["full", "Mixed9"]), &wr[..2]), None, "mostly tall letters");
+    }
+
+    #[test]
+    fn reads_as_x_height_needs_mostly_small_letters() {
+        for w in ["select", "orders", "name,"] {
+            assert!(reads_as_x_height(w), "{w}");
+        }
+        for w in ["full", "all", "build_lib", "Mixed", "abc9", "ab", "bit"] {
+            assert!(!reads_as_x_height(w), "{w}");
+        }
+    }
+
+    #[test]
+    fn reads_as_x_height_answers_the_same_on_a_masked_word() {
+        for w in ["select", "orders", "name,", "full", "all", "build_lib", "jumpy", "Mixed", "abc9", "ab", "bit", "éléphant"] {
+            assert_eq!(reads_as_x_height(&crate::record::mask(w)), reads_as_x_height(w), "{w}");
+        }
     }
 
     #[test]
@@ -1564,16 +1597,25 @@ mod tests {
 
     #[test]
     fn record_text_ink_reads_the_forty_smallest_lowercase_lines() {
-        let f = glyph_frame(120, 24, [255; 3], [20; 3], &thin_letters());
+        // thin_letters' 120 px, then two 120 px words of 16-row stems.
+        let mut r = thin_letters();
+        r.extend((1..3u32).flat_map(|w| (0..8).map(move |i| (120 * w + 4 + 14 * i, 4, 2, 16))));
+        let f = glyph_frame(360, 24, [255; 3], [20; 3], &r);
         let rect = (0.0, 0.0, 120.0, 24.0);
-        // 50 lowercase lines with distinct heights 10..59, in a scrambled order.
+        let tall = |x: f32| (x, 0.0, 120.0, 24.0);
+        let small = ink_height(&f, rect);
+        // 50 full-height lowercase lines with distinct heights 10..59, in a scrambled order.
         let mut lines: Vec<Line> = (0..50u32)
-            .map(|i| Line { wr: vec![rect], ..line(10.0 + ((i * 7) % 50) as f32, "ordertotal") })
+            .map(|i| Line { wr: vec![rect], ..line(10.0 + ((i * 7) % 50) as f32, "order_total") })
             .collect();
+        // The smallest one also holds two mixed-case words that draw taller: not measured.
+        lines[0] = Line { wr: vec![rect, tall(120.0), tall(240.0)], ..line(10.0, "order_total Mixed Other") };
         lines.push(Line { wr: vec![rect], ..line(5.0, "ORDER_TOTAL,") }); // Caps: left alone
-        lines.push(Line { wr: vec![rect], ..line(5.0, "abc") }); // under INK_MIN_CHARS
-        lines.push(Line { wr: vec![rect], framed: true, ..line(5.0, "ordertotal") }); // framed
+        lines.push(Line { wr: vec![rect], ..line(5.0, "a_bc") }); // under INK_MIN_CHARS
+        lines.push(Line { wr: vec![rect], framed: true, ..line(5.0, "order_total") }); // framed
+        lines.push(Line { wr: vec![rect], ..line(5.0, "ordertotal") }); // can't be raised
         record_text_ink(&f, &mut lines);
+        assert_eq!(lines[0].ink, small, "the lowercase word alone");
         let mut read: Vec<f32> = lines[..50].iter().filter(|l| l.ink.is_some()).map(|l| l.h).collect();
         read.sort_by(f32::total_cmp);
         assert_eq!(read, (10..50).map(|h| h as f32).collect::<Vec<_>>(), "the 40 smallest by h");
