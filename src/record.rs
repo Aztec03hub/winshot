@@ -320,11 +320,34 @@ mod tests {
         assert_eq!(a.lines[1].h, 11.0);
     }
 
-    fn fresh_dir() -> PathBuf {
+    /// A test's own temp folder, removed when the test ends, passed or failed.
+    struct TempDir(PathBuf);
+
+    impl std::ops::Deref for TempDir {
+        type Target = std::path::Path;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    // `std::fs` functions take `AsRef<Path>`, which deref coercion doesn't reach.
+    impl AsRef<std::path::Path> for TempDir {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0); // the folder may never have been made
+        }
+    }
+
+    fn fresh_dir() -> TempDir {
         static N: AtomicUsize = AtomicUsize::new(0);
         // Process id, a per-test counter and the clock: a reused pid can't meet an old folder.
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
-        std::env::temp_dir().join(format!("winshot-record-test-{}-{}-{nanos}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)))
+        TempDir(std::env::temp_dir().join(format!("winshot-record-test-{}-{}-{nanos}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))))
     }
 
     #[test]
@@ -339,7 +362,6 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["20260101-000002.txt", "20260101-000003.txt", "20260101-000004.txt", "notes.log"]);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -351,7 +373,6 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["20260101-000001.txt", "notes.txt"]);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -361,6 +382,5 @@ mod tests {
             assert!(save(&d, n, &sample(), 3).is_err(), "{n:?}");
         }
         assert!(!d.exists() || std::fs::read_dir(&d).unwrap().next().is_none());
-        let _ = std::fs::remove_dir_all(&d); // the folder may never have been made
     }
 }

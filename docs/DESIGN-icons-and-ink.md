@@ -148,7 +148,9 @@ This is what was missing every time.
   alone. So when you report a split, I can reproduce it without your screen.
 - **Jitter:** `winshot replay --jitter` reports each record's margin: how many pixels of
   box movement (1 to 4, both signs, and alternating lines) change the image count. A
-  robust decision has a big margin.
+  robust decision has a big margin. It moves each line's box height, not its ink reading, so
+  `+N` can turn a measured capitals line into a guess (its reading falls under the raised
+  floor), which makes the margin a little pessimistic.
 
 **Acceptance:** no real press splits unless a measured line needs it, and the margins are
 reviewed across a day of your real records. Today's two failures become unit tests built

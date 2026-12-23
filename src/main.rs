@@ -56,7 +56,9 @@ enum Cmd {
     Replay {
         /// record files (%LOCALAPPDATA%\winshot\records\*.txt)
         files: Vec<PathBuf>,
-        /// also report how many pixels of OCR box movement change the image count
+        /// also report how many pixels of OCR box movement change the image count. It moves each
+        /// line's box height, not its ink reading, so +N can turn a measured capitals line into a
+        /// guess and make the margin a little pessimistic
         #[arg(long)]
         jitter: bool,
     },
@@ -766,7 +768,7 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
     let strict = text;
     let (text, plan, relaxed_used) = pick_plan(f, text, measured.as_ref().and_then(|m| m.0), o)?;
     if relaxed_used {
-        how = relaxed_how(measured.iter().flat_map(|m| &m.1), strict, &how);
+        how = relaxed_how(measured.iter().flat_map(|m| &m.1), text, strict, &how);
     }
     let n = plan.tiles.len();
     let tokens: u32 = plan.tiles.iter().map(|t| tile::billed(t.w, t.h)).sum();
@@ -802,11 +804,18 @@ fn claude_plan(o: &Shot, ds: &[Display], calib: &std::collections::BTreeMap<Stri
 }
 
 /// The reason when the relaxed scale was used: the relaxed note first, then the strict verdict
-/// (its scale and `strict_how`). Counts only lines that take part in sizing: a framed one-word
-/// line is dropped before sizing, so it can't have been a guess that mattered.
-fn relaxed_how<'a>(lines: impl Iterator<Item = &'a calibrate::Line>, strict: f64, strict_how: &str) -> String {
-    let k = lines.filter(|l| (!l.framed || l.words.len() > 1) && l.guessed()).count();
-    format!("{k} guessed line(s) (not measured on the pixels) weren't allowed to force another image; without them: x{strict:.3} from {strict_how}")
+/// (its scale and `strict_how`). Counts only the guesses that mattered: not a framed one-word
+/// line (it's dropped before sizing), and one whose worst-case height needed a larger scale
+/// than `relaxed`. The count can be 0 when a dropped badge was the cause.
+fn relaxed_how<'a>(lines: impl Iterator<Item = &'a calibrate::Line>, relaxed: f64, strict: f64, strict_how: &str) -> String {
+    let k = lines
+        .filter(|l| (!l.framed || l.words.len() > 1) && l.guessed() && calibrate::Shape::of(&l.words).safe_px() / l.real() > relaxed + 1e-9)
+        .count();
+    let what = match k {
+        0 => "guessed lines weren't allowed to force another image".to_string(),
+        _ => format!("{k} guessed line(s) (not measured on the pixels) would have forced another image and weren't allowed to"),
+    };
+    format!("{what}; without them: x{strict:.3} from {strict_how}")
 }
 
 /// The plan to use: the strict one, unless it needs more than one image and the relaxed
@@ -1166,11 +1175,25 @@ mod tests {
     fn the_relaxed_reason_leads_with_the_relaxed_note_and_skips_dropped_lines() {
         let mk = |words: &[&str], framed| calibrate::Line { h: 14.0, words: words.iter().map(|s| s.to_string()).collect(), rect: (0.0, 0.0, 1.0, 1.0), wr: vec![], ink: None, framed };
         let lines = [mk(&["(ABC)"], false), mk(&["(ABC)"], true), mk(&["SQL", "(ABC)"], true), mk(&["ok"], false)];
-        let how = relaxed_how(lines.iter(), 0.725, "smallest text");
+        let how = relaxed_how(lines.iter(), 0.6, 0.725, "smallest text");
         assert_eq!(
             how,
-            "2 guessed line(s) (not measured on the pixels) weren't allowed to force another image; without them: x0.725 from smallest text"
+            "2 guessed line(s) (not measured on the pixels) would have forced another image and weren't allowed to; without them: x0.725 from smallest text"
         );
+        // Nothing left to blame (a dropped badge was the cause): no count.
+        assert_eq!(
+            relaxed_how(lines.iter(), 0.8, 0.725, "smallest text"),
+            "guessed lines weren't allowed to force another image; without them: x0.725 from smallest text"
+        );
+    }
+
+    #[test]
+    fn the_relaxed_reason_counts_only_guesses_that_needed_a_larger_scale() {
+        let mk = |h, word: &str| calibrate::Line { h, words: vec![word.to_string()], rect: (0.0, 0.0, 1.0, 1.0), wr: vec![], ink: None, framed: false };
+        let mut lines: Vec<_> = (0..30).map(|_| mk(30.0, "(OK)")).collect();
+        lines.push(mk(14.0, "(ABC)"));
+        let how = relaxed_how(lines.iter(), 0.6, 0.725, "smallest text");
+        assert!(how.starts_with("1 guessed line(s)"), "{how}");
     }
 
     /// The 2026-12-10 record with the icon and the name glued into one framed line.
