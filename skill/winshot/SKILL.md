@@ -108,7 +108,8 @@ pixels red on a faded grey copy of the before image). Add `--sheet` for before |
 - `--mask x,y,w,h` (repeatable, tile coordinates) blanks a clock or spinner; a negative start
   needs `--mask=-5,0,3,3`. `--min-percent P` ignores tiles below P% changed.
 - `--check`: exit 0 identical, 1 changed, 2 error. Without it the exit is 0 unless something failed.
-- `--cursor` is off by default, so a moving pointer is not a change. `--name`: 1-64 letters,
+- `--cursor` is off by default, so a moving pointer is not a change; given to `before`, it's
+  remembered for `after`. Only one run can use a set at a time (a lock). `--name`: 1-64 letters,
   digits, `_`, `-`, and dots only inside; running `before` again replaces the set. Files live in
   `%LOCALAPPDATA%\winshot\diffs\<name>\`; a `CHANGED` result ends with a `diffs in` line giving the path.
 - `after` refuses (exit 2) if the window is gone or its size changed: run `before` again.
