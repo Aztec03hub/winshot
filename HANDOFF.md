@@ -89,141 +89,58 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
 
 ## Open work (nothing else is pending; check here before asking)
 
-- **IN PROGRESS 2026-12-10: a new design for the false two-image splits (Phil asked for it; no
-  code until he approves the design, then self-contained work units for parallel Sonnet
-  implementers, Opus reviewers).** Phil, 2026-12-10: "Still getting double images when we
-  shouldn't... think hard about a robust and reliable means to fix this once and for all... a
-  deterministic and fast check to see if something is text or an icon... most of the small SQL
-  text also has surrounding lines above and below it... a kind of fingerprint... I want you to
-  make the design. I'll go over it and review it and if I approve it then you make
-  self-encapsulated work units that can be run in parallel by implementers."
-  What the hotkey log showed for 2026-12-10 (3 of 5 presses split), two separate causes:
-  1. `Line::real()` distrusts an ink reading within 10% of the box and falls back to the
-     WORST-case box / 1.45. A capitals line with box 18 and ink 17 (true 18.9 px) reads 12.4 px;
-     two to four such lines force x0.597 and two images. The box jitters 18 to 21 px between
-     captures of the same screen, so it flips at random. (Plan 3 of 2026-12-08 introduced the
-     distrust; before it the reading was capped at the bound.)
-  2. The icon badge rule drops a badge only when it's at most 0.6 of the smallest OTHER text.
-     Cause 1 makes other text read 12.4 px, 0.6 x 12.4 = 7.4 < the badge's 7.6, so the badges
-     stay and set x0.923. Badge detection must not depend on other lines' estimates.
-  Process failure to fix in the design: every earlier fix was checked on ONE capture that was
-  then deleted (client data), so there's no regression corpus and no test of OCR jitter.
-  Design direction (being written to `docs/DESIGN-icons-and-ink.md`, shown to Phil as
-  `http://msi-wsl.tail6c27f6.ts.net:8162/docs/DESIGN-icons-and-ink.md`, with an ask):
-  a pixel fingerprint that says "this short word sits inside an icon frame" per OCR word
-  (replacing repetition counts and the 0.6 rule); ink height as the primary measure for every
-  capitals/digit word with no pessimistic cliff; committed masked fixtures plus a local-only
-  capture corpus with jitter replay as the acceptance test.
-  **Phil approved all four parts (ASK-1557, option A, 2026-12-10 9:35 AM).** The design is
-  `docs/DESIGN-icons-and-ink.md` (commit 3b70a1e). Plans (git-ignored):
-  `target/split-plans/00-common.md`, `u1-frame.md` (new `src/frame.rs`, `framed()`),
-  `u2-heights.md` (`Line::real()` clamp, `Line.framed`, `drop_framed`, `guessed`,
-  `Verdict.relaxed`), `u3-record.md` (new `src/record.rs`: masked record, parse, jitter, save).
-  BUILT and merged on local main, NOT installed, NOT pushed: U1-U4 (4421cf6, 02b6389), review 1
-  fixes (edf40a9: a framed icon's ink no longer stays on the rest of its line), review 2
-  fixes (6a6b318: below-floor ink counts as a guess, badge size test uses plain neighbours,
-  relaxed scale drops repeated badges first, lowercase ink recorded but unused,
-  `replay --jitter` prints a margin), review 3 fixes (0c7ee4e: lowercase ink only for the 40
-  smallest-box lines). Review 4 (fresh Opus, on 0c7ee4e) was CLEAN: nothing at Medium or
-  above. 155 tests pass (run by the lead). Plans, worklogs and reviews:
-  `target/split-plans/` (git-ignored). Phil was told on 2026-12-10 it's ready to install.
-  STATE 2026-12-21: Phil installed twice on 2026-12-10 (12:02 and after 3bb28c2, the
-  zero-warnings fix); the reinstall restart worked both times with `--no-flash --no-sound`.
-  Local main 3bb28c2 is 17 commits ahead of origin, NOT pushed (new push ask needed after
-  records look right). Phil's presses on the Snowflake file tree were never reported back:
-  read `winshot hotkey --log` and the records first. On 2026-12-21 Organizer v1 relayed
-  that Phil wants this session to help cx-study (Codex) with PartnerU screenshot
-  integration; rule given: don't touch the live browser or the screenshot hotkey.
-  PartnerU Capture (cx-study, 2026-12-21): its WSL native host calls a PRIVATE winshot build
-  with `--window 0xHWND --raw --stdout --no-restore`, once per settled lesson view, and saves
-  cropped images under `C:\Users\plafayette\Downloads\PartnerU-Study\Pages`. Private build:
-  source `/home/plafayette/claude_projects/winshot-partneru-build` (git archive of 3bb28c2 +
-  the flag), exe in `winshot-build\target-partneru` (sha256 2d3a844b...), cx-study's own
-  copy at `C:\Users\plafayette\AppData\Local\PartnerUCapture\winshot-partneru.exe`. KEEP
-  both folders until the installed winshot has the flag and cx-study has validated it.
-  ASK-2155 ruled A by Phil (2026-12-21 2:45 PM): the flag goes into winshot proper. Built
-  from `target/split-plans/u8-no-restore.md`, merged on local main as 799e4d6 (158 tests,
-  0 warnings, run by the lead). Fresh Opus review dispatched, report expected at
-  `target/no-restore-review1.md` in its worktree. NEXT: fix any Medium+, re-review; when
-  clean tell Phil to run `./install.sh`, then message cx-study (fleetlink msg --to
-  "cx-study") that the installed CLI supports `--no-restore` so it can retire the private
-  copy. The minimized path has never been run on a real window by anyone.
-  DONE 2026-12-21: review of 799e4d6 clean (Lows only, in `target/split-plans/
-  no-restore-review1.md`); Phil installed it; cx-study validated the installed exe through its
-  native bridge, retired its private copy, and ran a real minimized fixture (exit 3, no
-  stdout, window stayed minimized; its script:
-  `/home/plafayette/claude_projects/organizer/cx-study/partneru-capture/tests/windows_minimized.py`).
-  The private source copy and every extra build folder (`target-partneru`, `target-dev`,
-  `target-icons`, `target-review`, `target-u1..u4`) are deleted; only `winshot-build\target`
-  remains. Ignore the KEEP and NEXT lines above about the private build. Phil's rule from
-  today: no mutation rounds on small winshot changes (memory
-  `feedback_winshot_small_changes_no_mutation_rounds`). Measured: tests after a one-file
-  change take 69 s in release (68 s compile) and 54 s in debug (51 s running tests).
-  2026-12-21 evening: replayed all 200 saved records (2026-12-14 to 12-21): replay matched
-  live on all 200; 186 one image, 14 two (6 of 6 on the 3440x1440 ultrawide at 100%, likely
-  correct; 8 of 160 on the laptop, four at x0.562, one px from fitting: probably lowercase
-  on the OCR box, cause NOT confirmed); framed fired in 62 records; margins: 1 px 20, 2 px
-  54, 3 px 48, 4 px 19, over 4 px 59. Output saved in `target/split-plans/replay-200.txt`.
-  Next sizing work: design a pixel measurement for lowercase from the recorded readings.
-  Phil, 2026-12-21: subagents go through `sonnet-low-lean` (builders) and `opus-medium-lean`
-  (reviewers), no `model` on the call (memory `feedback_lean_agents_by_definition_no_model_override`).
-  DESKTOP RUNNER (2026-12-22): Phil asked for a "care package" so the desktop PC can build
-  winshot. Sent: `/mnt/c/Users/plafayette/OneDrive/fleetlink-desktop/runner-winshot/`
-  (`setup-note.md`, `install-toolchain.ps1`: Rust 1.95.0 for Windows + VC.Tools.x86.x64 +
-  Windows11SDK.26100, then a hello-world proof). Message #1082b0 `[runner-setup]
-  project=winshot` went to "Desktop PC Organizer". RUNNER READY 2026-12-22: the installer
-  ran clean there (Rust 1.95.0, no admin prompt needed), first job PASS at 3525370: 104
-  passed, 137 s on a clean clone. Send jobs as
+- **Sizing: the false two-image splits (2026-12-10 design, BUILT, installed, pushed).**
+  Design `docs/DESIGN-icons-and-ink.md` (ASK-1557 A): `frame::framed` icon fingerprint,
+  `Line::real()` keeps the ink reading with no fallback cliff, a guessed height never forces
+  a split (`Verdict.relaxed`), a masked record per hotkey press in
+  `%LOCALAPPDATA%\winshot\records` (200 kept), `winshot replay <files> [--jitter]`. Four
+  Opus review rounds, last clean. `--no-restore` (ASK-2155 A) is in too; cx-study validated
+  it on a real minimized window (exit 3) and uses the installed exe. origin/main = 9470ce8
+  (pushed 2026-12-22, ASK-2245 A). Three agent worklogs were stripped from the commits
+  before that push, so hashes quoted in old plans and reviews under `target/split-plans/`
+  no longer exist.
+- **What the 200 records say (2026-12-14 to 12-22; scripts in git-ignored `target/lower/`).**
+  Replay matches the live result on all 200. Laptop (3840 wide, 161 presses): lowercase sets
+  the scale in 154; 8 split; 82 one-image presses sit within 1.6 px of splitting. Ultrawide
+  (3440x1440 at 100%, 6 presses): all 6 are two images at x0.9 to x1.0, and that's correct:
+  the text there is 9 to 13 px lowercase, so it can't shrink, and the frame is too big for
+  one image at full size. 1920x1080 (33 presses): all one image. `framed` fired on 306
+  lines in 70 records: 303 are the same 3-capital 11 px icon word (the SQL file icon), 3
+  are other short words at 21 to 22 px (harmless: too big to set a scale).
+- **IN PROGRESS: size lowercase from its pixels.** Design `docs/DESIGN-lowercase-ink.md`
+  (committed locally as dfe89f4, NOT pushed). **ASK-2261 is open (P2)**: merge to main only
+  if Phil rules A (B = same rule with ceiling box / 0.85; C = drop it). Rule: height =
+  reading / 0.556, never below today's estimate, never above box / 0.778; readings over 0.75
+  of the box ignored; only all-lowercase words measured. Prototype on the records: near
+  misses 82 -> 12, splits 8 -> 6. Plan `target/split-plans/u9-lowercase-ink.md`, branch
+  `u9-lowercase-ink` (a `sonnet-low-lean` implementer, build folder `target-u9`). When it
+  reports: check its diff, run the suite, build a local exe (NOT installed) and run
+  `winshot replay --jitter` over every record, compare with
+  `target/split-plans/replay-200.txt`, one `opus-medium-lean` review, then tell Phil it's
+  ready to install. Old records hold readings taken over all words; new ones will hold
+  all-lowercase-word readings, so the replay of old records is an approximation.
+- **IN PROGRESS: the `--no-restore` review Lows.** Plan
+  `target/split-plans/u10-no-restore-lows.md`, branch `u10-no-restore-lows` (implementer
+  running, build folder `target-u10`): a capture that fails while the window is minimized
+  exits 3, a test for the flag in `capture_one_window`, GUIDE and README wording. Small
+  change: merge, one suite run, one review pass alongside (Phil's rule, no mutation rounds).
+- **Lows still open after those two:** `replay --jitter` moves boxes but not ink readings;
+  `relaxed_how` can overstate how many lines were guesses; `framed()` misses rounded-corner
+  and folded-corner icon frames (none seen in the records); IDEA-326 needs a live capture
+  with Phil.
+- **How work runs here.** The lead writes exact plans in `target/split-plans/` (rules file
+  `00-common.md`); builders are `Agent(subagent_type="sonnet-low-lean")`, reviewers
+  `opus-medium-lean`, no `model` on the call, own worktree, background. Every laptop build
+  or test goes through `fleetjob` (`.claude/TRAPS.md`). The desktop PC also runs the suite:
   `fleetlink msg --to "Desktop PC Organizer" --receipt 5 --message "[test-job] repo=winshot commit=<40 hex> cmd=1"`
-  (cmd 1 = unit tests, limit 1200 s; cmd 2 = release build, 900 s; never add --mode). Jobs
-  can only name commits on a remote branch (origin/main is 3525370), so it's of no use for
-  current work until local main is pushed. Local heavy runs go through `fleetjob` (see
-  `.claude/TRAPS.md`). Procedure: `/home/plafayette/claude_projects/fleetlink/docs/desktop-runners.md`.
-  No agents or background tasks are running.
-  PUSHED 2026-12-22 (ASK-2245 ruled A): origin/main = 9470ce8. Three agent worklogs under
-  `target/` were stripped from the 23 commits before the push, so older hashes in this file
-  (799e4d6, 6a6b318, ...) no longer exist under those names. The desktop ran cmd 1 on
-  9470ce8: PASS, 158 passed, 102 s. Phil, 2026-12-22: "Keep working... you can always be
-  writing designs or implementation plans... Don't stop working until it's all finished."
-  CURRENT WORK: the lowercase height measurement (20 of 200 presses within 1 px of
-  flipping). Step 1 is analysing the 200 records' lowercase ink readings against their boxes
-  (script and output in git-ignored `target/lower/`), then a design doc for Phil
-  (`docs/DESIGN-lowercase-ink.md`, shown at :8162, with an ask), then units.
-  DONE so far: analysis (`target/lower/analyse.py`, `effect.py`: lowercase binds 154 of 161
-  laptop presses; 82 one-image presses within 1.6 px of the limit, 12 with the new rule;
-  splits 8 -> 6, the 6 have real 10 to 16 px text). Design committed
-  (`docs/DESIGN-lowercase-ink.md`, dfe89f4, NOT pushed) and ASK-2261 filed (open, P2).
-  Plan `target/split-plans/u9-lowercase-ink.md`; a `sonnet-low-lean` implementer is running
-  on branch `u9-lowercase-ink` (build folder `target-u9`; delete it afterwards). NEXT when it
-  reports: merge to local main ONLY IF ASK-2261 is ruled A (else keep the branch), run the
-  suite via `fleetjob here --workers 8 --label "winshot tests" -- ./build.sh test`, build a
-  local exe (not installed) and run `winshot replay --jitter` over all records
-  (`C:\Users\plafayette\AppData\Local\winshot\records`), compare with
-  `target/split-plans/replay-200.txt`, then one `opus-medium-lean` review (no model on the
-  call), then tell Phil it's ready to install. Old records hold readings taken over all
-  words; new ones will hold all-lowercase-word readings.
-  OTHER WORK LEFT (Phil: "don't stop until it's all finished"): Lows from the reviews not
-  yet fixed (no-restore: re-check IsIconic when a capture fails so the race exits 3; a test
-  that fails if capture_one_window ignores the flag; GUIDE wording; `--jitter` moves boxes
-  but not ink; `relaxed_how` count overstates; frame shapes `framed()` misses: rounded
-  corners, folded-corner icon); the 6 ultrawide presses that all split (check they're
-  correct); IDEA-326 (inconclusive, needs a live capture with Phil); HANDOFF.md says 104
-  tests in its older sections and has stale hashes: rewrite it in place.
-  (The next line is out of date: it IS pushed.)
-  STILL OPEN: local main is ahead of origin and NOT pushed (needs a push ask); Phil's hotkey
-  presses on the Snowflake file tree were never checked against the records.
-  ORIGINAL NEXT: Phil runs `./install.sh` (the hotkey should restart itself with his Holster
-  options this time: first real test of that) and press the hotkey on the Snowflake file
-  tree. Then read `winshot hotkey --log` and run
-  `winshot replay --jitter` over `%LOCALAPPDATA%\winshot\records\*.txt` (list the files, no
-  glob through the shell into rm). Check in a record that the SQL icon lines have framed = 1
-  (7th field of their `L` line): the fingerprint has only been proven on drawn frames. After
-  a day of records: design a pixel measurement for lowercase from the recorded ink (margin
-  today is 1.0 to 1.6 px of box movement on 18 px text), and file a new push ask (15+ local
-  commits; ASK-1557 approved the design only). Delete build folders `target-u1`, `target-u2`,
-  `target-u3`, `target-u4`, `target-review`, `target-icons` under
-  `C:\Users\plafayette\AppData\Local\winshot-build` when done.
-  The 09:30 client capture and its dump are deleted; `target/vdi-probe/` is empty.
+  (cmd 1 unit tests, cmd 2 release build; the commit must be on the remote; never add
+  `--mode`; procedure `/home/plafayette/claude_projects/fleetlink/docs/desktop-runners.md`;
+  the care package that set it up is in
+  `/mnt/c/Users/plafayette/OneDrive/fleetlink-desktop/runner-winshot/`). Pushes need Phil's
+  ruling each time (public repo). Client captures never leave git-ignored `target/` and are
+  deleted after use; `target/vdi-probe/` is empty. Phil, 2026-12-22: "Keep working... you
+  can always be writing designs or implementation plans... Don't stop working until it's
+  all finished."
 
 - **Agent-cursor frame workflow, end to end.** `diff` on two saved frames is proven
   (`frame-962` vs `frame-963`: 20.52% in 9 regions). `before`/`after` against a live window is
@@ -261,7 +178,7 @@ older `ZNTHROPIC_API_KEY` line is a revoked key (401).
 ## Verify
 
 ```bash
-./build.sh test                        # 104 unit tests (diff parity, before/after, hotkey, sizing)
+./build.sh test                        # 158 unit tests (diff parity, before/after, hotkey, sizing)
 python3 scripts/check-legibility.py    # OCR sweep, mixed sizes, tall page
 python3 scripts/check-fx.py            # flash on screen and not in the shot; sound plays (you will see and hear it)
 python3 scripts/check-hotkey.py        # hotkey press -> files + clipboard (pixels compared); stop your own hotkey first (`winshot hotkey --stop`); --inject sends real keys
