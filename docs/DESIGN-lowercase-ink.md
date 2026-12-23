@@ -76,8 +76,11 @@ that really is close to 16.4 px; no measurement fixes those.
 
 - **Risk: text shrunk too far.** A line raised by mistake could come out up to 29% smaller
   than today. The floor is today's 9 px threshold, so the worst case is lowercase at about
-  7 px, where Claude read 90 to 93% of words in the September test. It needs a wrong
-  reading on the line that sets the scale.
+  7 px, where Claude read 90 to 93% of words in the September test, or about 6 px when a
+  bracket or underscore also makes the box taller than the letters. It needs a wrong
+  reading on every small line of the screen at once: one ordinary line of that size keeps
+  the scale right. In simulation over 10 fonts, text that set the scale was at worst 1.145
+  times too tall (9 px aimed, 7.9 px got); no case was found in the 200 records.
 - **Only 40 lines per screen have a reading** (a speed limit from 2026-12-10). They're the
   40 smallest full-height lines that have a measurable word.
 - **The prototype used readings taken over all words.** The real rule measures

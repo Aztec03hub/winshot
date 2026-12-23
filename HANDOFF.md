@@ -107,27 +107,23 @@ The diff mockups are served by `winshot-view.service` (`studio serve`, port 8161
   one image at full size. 1920x1080 (33 presses): all one image. `framed` fired on 306
   lines in 70 records: 303 are the same 3-capital 11 px icon word (the SQL file icon), 3
   are other short words at 21 to 22 px (harmless: too big to set a scale).
-- **IN PROGRESS: size lowercase from its pixels (ASK-2261, Phil ruled A 2026-12-22).**
-  Design `docs/DESIGN-lowercase-ink.md`. Merged on local main 910342e (NOT pushed, NOT
-  installed) together with the `--no-restore` and replay review leftovers (U9, U10, U11);
-  163 tests pass, release build clean (lead's run). Replay of the 200 records, installed
-  exe vs new exe (`target/lower/replay-base.txt`, `replay-new.txt`, list `files.txt`): two
-  images 14 -> 12, one px from flipping 21 -> 12, two px 52 -> 12.
-  Review 1 (`target/split-plans/lowercase-review1.md`, Opus): no Critical/High, three
-  Mediums. M1 the 0.75 cut-off is a one-pixel cliff; M2 words of mostly tall letters
-  (`full`, `all`) read as x-height and over-raise (unsafe direction, no case in the
-  records); M3 old records hold all-word readings so their replay flatters the rule.
-  FIX UNIT RUNNING: plan `target/split-plans/u12-lowercase-review-fixes.md`, branch
-  `u12-lowercase-fixes`, build folder `target-u12` (word filter `reads_as_x_height`,
-  cut-off 0.80, readings only for full-ratio lines, record header version 2 with v1 Text
-  readings dropped in replay where no word qualifies, wording). The 0.80 cut-off and the
-  word filter CHANGE what Phil approved: tell him plainly when reporting.
-  NEXT: read its diff, merge, suite + release build via fleetjob, replay again and compare,
-  FRESH `opus-medium-lean` review (no model on the call); repeat until nothing at Medium or
-  above; then tell Phil it's ready for `./install.sh`, and file a push ask. After a day of
-  new records, replay them: that's the real acceptance.
-  Delete build folders `target-u9` .. `target-u12` under
-  `C:\Users\plafayette\AppData\Local\winshot-build` when done (each by its typed name).
+- **BUILT, reviewed clean, NOT installed, NOT pushed: lowercase sized from its pixels
+  (ASK-2261, Phil ruled A 2026-12-22).** Design `docs/DESIGN-lowercase-ink.md`. Local main
+  holds U9 to U13: the rule, the `--no-restore` and replay review leftovers, and two rounds
+  of review fixes. Rule as built: a full-height lowercase line gets a reading from its words
+  that are all lowercase, have no digit, at least 3 letters and more than half their
+  characters in `acemnorsuvwxz` (`reads_as_x_height`); ignored over 0.80 of the box; height
+  = reading / 0.556 between the box estimate and box / 0.778. Three changes from what Phil
+  approved, all from review: cut-off 0.80 (was 0.75), the word filter, descender letters
+  excluded. Phil was told each time. Records are now version 2; version 1 records replay
+  with readings from non-qualifying lines dropped.
+  Reviews (`target/split-plans/lowercase-review1..3.md`, fresh Opus each): 3 Mediums, then
+  1 Medium, then CLEAN (Lows only). 167 tests pass, release build clean (lead's run).
+  Replay of 200 records, installed exe vs new (`target/lower/check.sh` does suite, build
+  and replay; outputs beside it): two images 14 -> 13, one px from flipping 21 -> 10, two
+  px 52 -> 15.
+  NEXT: Phil runs `./install.sh`; after a day of presses replay the new (version 2) records,
+  which is the real acceptance. A push ask is filed (see `ask list`).
 - **Lows left on purpose:** `framed()` misses rounded-corner and folded-corner frames (none
   in the records); the late-minimize wiring has no test (needs a real window); IDEA-326
   needs a live capture with Phil.
